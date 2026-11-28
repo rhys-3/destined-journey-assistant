@@ -12,6 +12,7 @@ export const RUNTIME_VAR_KEY = key('runtime');
 export const OWNED_BOOKS_VAR_KEY = key('owned_books');
 export const BOOKS_VAR_KEY = key('books');
 export const CHAT_WB_VAR_KEY = key('worldbook');
+export const MATERIAL_SELECTION_VAR_KEY = key('material_selection');
 export const MEGA_SUMMARY_VAR_KEY = key('mega_summary_map');
 export const ARCHIVE_VAR_KEY = key('archive');
 export const BINDING_PAUSED_VAR_KEY = key('binding_paused');

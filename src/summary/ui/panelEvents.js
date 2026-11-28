@@ -2,6 +2,7 @@ import { bindPromptTools, collectCustomMacros } from './promptTools.js';
 import { bindTagEditors, readTagEditor } from './tagEditor.js';
 import { bindFloorBrowser, refreshFloorBrowser } from './floorBrowser.js';
 import { bindDiscussionRecords, refreshDiscussionRecords } from './discussionRecords.js';
+import { bindMaterialSelection } from './materialSelection.js';
 import { bindBatchSettings, refreshBatchPreview, scheduleRefreshBatchPreview, disposeBatchPreview } from './batchSettings.js';
 import { applyBusyRules, refreshTaskWidget } from './taskView.js';
 import { isBusy, assertRecordWritable } from '../../platform/lifecycle.js';
@@ -737,6 +738,9 @@ const refreshStatus = async (panel) => {
 // ---- 面板事件绑定 ----
 
 const bindPanelEvents = (overlay, initialSettings, reconcileBinding) => {
+  const material = bindMaterialSelection(overlay);
+  overlay._openMaterialSelection = material.open;
+  overlay._closeMaterialSelection = material.close;
   // 主标签页切换
   overlay.querySelectorAll(".sa-tab-item").forEach((tab) => {
     tab.addEventListener("click", () => {
@@ -747,7 +751,10 @@ const bindPanelEvents = (overlay, initialSettings, reconcileBinding) => {
       overlay
         .querySelector(`.sa-tab-pane[data-pane="${tabName}"]`)
         .classList.add("active");
-      if (tabName === 'worldbook') overlay._refreshWorldbooks?.();
+      if (tabName === 'worldbook') {
+        overlay._refreshWorldbooks?.();
+        material.open();
+      } else material.close();
       if (tabName === 'settings') scheduleRefreshBatchPreview(overlay, 0);
       overlay.classList.toggle('sa-discussion-view', tabName === 'discussion');
       if (tabName === 'status') refreshVisibilityControls(overlay);
@@ -1079,7 +1086,7 @@ const bindPanelEvents = (overlay, initialSettings, reconcileBinding) => {
   // service.refresh drives the same preview so runtime changes (new messages,
   // finished tasks) update it without reopening the panel.
   overlay._refreshPlan = () => refreshBatchPreview(overlay);
-  overlay._dispose = () => { clearTimeout(_autoSaveTimer); _autoSaveTimer = null; settingsDirty = false; disposeBatchPreview(overlay); };
+  overlay._dispose = () => { clearTimeout(_autoSaveTimer); _autoSaveTimer = null; settingsDirty = false; disposeBatchPreview(overlay); material.close(); };
   const autoSave = () => {
     settingsDirty = true;
     clearTimeout(_autoSaveTimer);

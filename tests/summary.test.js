@@ -22,7 +22,7 @@ import { getTask, stopTask, detachTaskState, restoreTaskState, clearTaskLog, beg
 import { retryTask, autoTriggerSummary, computeMegaPlan, executeMegaSummary } from '../src/summary/summary.js';
 import { getCoverage, getAllSummaryContents, auditArchiveSources, bindWorldbookToChat, deleteSummaryEntry, setSummaryEntryEnabled } from '../src/summary/worldbook.js';
 import { ARCHIVE_VAR_KEY, fingerprint, readArchive, currentSources, sourceOf } from '../src/summary/provenance.js';
-import { expandMacros, compilePrompt } from '../src/summary/macros.js';
+import { expandMacros, compilePrompt, snapshotContext } from '../src/summary/macros.js';
 import { buildRegeneratePromptParams, buildSummaryPromptParams } from '../src/summary/prompt.js';
 import { setFloorVisibilityAutomation, readVisibilityAutomation, VISIBILITY_AUTOMATION_KEY } from '../src/summary/visibility.js';
 
@@ -439,6 +439,71 @@ for (const [label, failure, detail] of [
   assert.deepEqual(books.book, []);
   assert(messages.every(message => !message.is_hidden));
 });
+
+const worldContextErrorUrl = 'https://private-worldbook.invalid/context';
+const worldContextErrorKey = 'private-test-key';
+const worldContextBearer = 'private-test-bearer';
+const worldContextErrorSecrets = `${worldContextErrorUrl} ${worldContextErrorKey} Bearer ${worldContextBearer}`;
+const longTemplatePart = 'worldbook-template-line\n'.repeat(1250);
+const worldContextFailures = [
+  {
+    action: 'a host scan error containing an HTTP status',
+    error: new Error(`读取条目失败：HTTP 524 ${worldContextErrorSecrets}`),
+    expectedDetail: /读取条目失败/,
+  },
+  {
+    action: 'a host scan error containing a long regular expression',
+    error: new SyntaxError(`Invalid regular expression: /^[ \\t]*<%# poem-workshop-meta:v1-start\nHTTP 524 ${worldContextErrorSecrets}\n${longTemplatePart}private-template-middle\n${longTemplatePart}/gm: Regular expression too large`),
+    expectedDetail: /Regular expression too large/,
+  },
+];
+
+for (const { action, error, expectedDetail } of worldContextFailures) {
+  test(`worldbook context failure stays retryable after ${action}`, async () => {
+    await saveSettings({ ...FLOW_SETTINGS, customApiKey: worldContextErrorKey });
+    seedFloors(2);
+    let hostFailed = true;
+    globalThis.SillyTavern.getWorldInfoPrompt = async () => {
+      if (hostFailed) throw error;
+      return { worldInfoBefore: '可用世界书背景' };
+    };
+    const modelRequests = [];
+    globalThis.generateRaw = async request => {
+      modelRequests.push(request);
+      return '<summary_result>恢复后的总结</summary_result>';
+    };
+
+    const entryName = '总结0-1楼';
+    assert.equal(await executeSummary(0, 1, entryName), false);
+    const task = getTask();
+    assert.equal(task.phase, 'pending');
+    assert.equal(task.running, false);
+    assert.notEqual(task.errorKind, 'request');
+    assert.match(task.message, /整理世界书上下文失败/);
+    assert.doesNotMatch(task.message, /连接|网关|HTTP 524/);
+    assert.match(task.details, expectedDetail);
+    const visibleError = `${task.message}\n${task.details}`;
+    for (const privateText of [worldContextErrorUrl, worldContextErrorKey, worldContextBearer, '<%# poem-workshop-meta:v1-start', 'private-template-middle', 'worldbook-template-line']) {
+      assert(!visibleError.includes(privateText));
+    }
+    assert(task.details.length <= 1200);
+    assert.equal(task.raw, '');
+    assert.deepEqual(modelRequests, []);
+    assert.deepEqual(books.book, []);
+    assert.deepEqual(readArchive().records, {});
+    assert(messages.every(message => !message.is_hidden));
+
+    hostFailed = false;
+    restoreTaskState();
+    assert.equal(getTask().details, task.details);
+    assert.equal(await retryTask(), true);
+    assert.equal(modelRequests.length, 1);
+    assert(modelRequests[0].ordered_prompts.some(prompt => prompt.content.includes('可用世界书背景')));
+    assert.equal(getTask().phase, 'complete');
+    assert.equal(books.book.find(entry => entry.name === entryName)?.content, '恢复后的总结');
+    assert(messages.every(message => message.is_hidden));
+  });
+}
 
 for (const { label, response, streamGeneration, prefillTemplate, possiblyInterrupted } of [
   { label: 'an unclosed result tag in a streamed response', response: '<summary_result>局部正文', streamGeneration: true, prefillTemplate: 'off', possiblyInterrupted: true },
@@ -1569,6 +1634,49 @@ test('world context keeps ordinary text containing a short memory and filters wh
   SillyTavern.getWorldInfoPrompt=async()=>({worldInfoBefore:'旧城的夜色\n旧城\n内部控制行\n北风',worldInfoAfter:'<UpdateVariable a="1">补丁</UpdateVariable>场景\n[mvu_update]隐私\n内部[/mvu_update]\n[mvu_update]单行'});
   const values=await snapshotContext({mergedChatText:'剧情'},DEFAULT_SETTINGS);
   assert.equal(values['summary.world_before'],'旧城的夜色\n北风');assert.equal(values['summary.world_after'],'场景');
+});
+
+test('world context removes repeated long control entries and keeps context without a match', async () => {
+  const content = [
+    '渡口航次 [A+1]',
+    ...Array(1600).fill('渡口书架记录来船的船名、停靠位置和到港时间。'),
+    '钟楼敲响后停止登记。',
+  ].join('\r\n');
+  books.book = [{ name: '[mvu_update]登记说明', content }];
+  SillyTavern.getWorldInfoPrompt = async () => ({
+    worldInfoBefore: [content, '天色渐亮。', `\t${content} \t`, content, '西岸亮灯。', content].join('\r\n'),
+    worldInfoAfter: '渡口已开放。\r\n西岸可停船。',
+  });
+
+  const values = await snapshotContext({ mergedChatText: '剧情' }, DEFAULT_SETTINGS);
+  assert.equal(values['summary.world_before'], '天色渐亮。\n西岸亮灯。');
+  assert.equal(values['summary.world_after'], '渡口已开放。\n西岸可停船。');
+});
+
+test('world context preserves embedded control text and finds an overlapping whole entry', async () => {
+  const embedded = ['北门望楼[东]', '望楼[东]外有灯', '修葺望楼[东]的窗户'];
+  books.book = [
+    { name: 'output_format_望楼', content: '望楼[东]' },
+    { name: '总结0-1楼', content: '夜色\n夜色' },
+  ];
+  SillyTavern.getWorldInfoPrompt = async () => ({
+    worldInfoBefore: [...embedded, ' \t望楼[东]\t ', '庭院有灯。'].join('\n'),
+    worldInfoAfter: '画卷描着夜色\n夜色\n夜色\n还有星光。',
+  });
+
+  const values = await snapshotContext({ mergedChatText: '剧情' }, DEFAULT_SETTINGS);
+  assert.equal(values['summary.world_before'], [...embedded, '庭院有灯。'].join('\n'));
+  assert.equal(values['summary.world_after'], '画卷描着夜色\n还有星光。');
+});
+
+test('world context recognizes CR and Unicode line separators as whole entry boundaries', async () => {
+  books.book = [{ name: 'output_format_馆藏', content: '内部索引' }];
+  SillyTavern.getWorldInfoPrompt = async () => ({
+    worldInfoBefore: '码头\r内部索引\r客船\u2028\t内部索引 \u2028水面\u2029内部索引\u2029月光',
+  });
+
+  const values = await snapshotContext({ mergedChatText: '剧情' }, DEFAULT_SETTINGS);
+  assert.equal(values['summary.world_before'], '码头\r\r客船\u2028\u2028水面\u2029\u2029月光');
 });
 
 

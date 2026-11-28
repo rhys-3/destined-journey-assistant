@@ -1,8 +1,16 @@
-import { requestGeneration } from '../platform/lifecycle.js';
+import { contextKey, onCancel, requestGeneration } from '../platform/lifecycle.js';
 import { extractHttpStatus, errorCatched, safeErrorDetails } from './errorHandler.js';
 import { getSettings } from './storage.js';
 import { compilePrompt, generationApi } from './macros.js';
 import { tavernContext } from '../platform/ambient.js';
+
+// Retain only the messages handed to the host, for the current chat and session.
+const lastSent = new Map();
+onCancel(reason => { if (reason !== 'stop') lastSent.clear(); });
+export function lastSentPrompts(kind) {
+  const record = lastSent.get(kind);
+  return record?.chat === contextKey() ? record.messages : null;
+}
 const parseOptionalNumberSetting = (value, fieldLabel) => {
   if (value === undefined || value === null) return undefined;
   if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
@@ -48,13 +56,14 @@ export async function prepareGeneration(params, settings = getSettings()) {
     }
   }
   if(Object.keys(custom).length)config.custom_api=custom;
-  return { config, prefill: compiled.prefill, resultFormat: compiled.resultFormat, macroValues: compiled.macroValues };
+  return { kind: params.kind ?? 'normal', config, prefill: compiled.prefill, resultFormat: compiled.resultFormat, macroValues: compiled.macroValues };
 }
 export async function sendPreparedGeneration(prepared, settings = getSettings()) {
   const generate = generationApi();
   if (!generate) throw new Error('需要酒馆助手 generateRaw 接口，请更新或启用酒馆助手');
   return requestGeneration(async config => {
     try {
+      if (prepared.kind) lastSent.set(prepared.kind, { chat: contextKey(), messages: structuredClone(config.ordered_prompts) });
       const text = String(await generate(config) ?? '').trim();
       if (/^\[API\s*(?:错误|error)\]/iu.test(text)) {
         const completesPrefill = prepared.prefill?.includes('<summary_result>') && text.includes('</summary_result>');
@@ -73,7 +82,7 @@ export async function sendPreparedGeneration(prepared, settings = getSettings())
   }, structuredClone(prepared.config));
 }
 const callSummaryApi = async (params, settings = getSettings()) => sendPreparedGeneration(await prepareGeneration(params, settings), settings);
-const callMegaSummaryApi = callSummaryApi;
+const callMegaSummaryApi = (params, settings) => callSummaryApi({ ...params, kind: 'mega' }, settings);
 export async function testConnection(settings = getSettings()) {
   const config = { should_stream: settings.streamGeneration, should_silence: true, max_chat_history: 0, ordered_prompts: [{ role: 'user', content: '请只回复 OK。' }], overrides: { chat_history: { prompts: [], with_depth_entries: false } }, custom_api: { ...buildCustomApiConfig(settings), max_tokens: 32 } };
   await sendPreparedGeneration({ config }, settings);

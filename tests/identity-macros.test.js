@@ -9,7 +9,7 @@ import { messagesToMergedText } from '../src/summary/messages.js';
 const marker = '<|命定_正文开始|>';
 
 function installIdentityHost(t, names = { user: 'Alice $&', char: 'Bard $&', group: 'Party $&', charIfNotGroup: 'Bard $&' }) {
-  const previous = { SillyTavern: globalThis.SillyTavern, registerMacroLike: globalThis.registerMacroLike, toastr: globalThis.toastr };
+  const previous = { SillyTavern: globalThis.SillyTavern, registerMacroLike: globalThis.registerMacroLike, toastr: globalThis.toastr, getVariables: globalThis.getVariables };
   const host = {
     name1: names.user,
     name2: names.char,
@@ -17,6 +17,7 @@ function installIdentityHost(t, names = { user: 'Alice $&', char: 'Bard $&', gro
     substituteParams: token => ({ '{{group}}': names.group, '{{charIfNotGroup}}': names.charIfNotGroup }[token] ?? token),
   };
   globalThis.SillyTavern = host;
+  globalThis.getVariables = () => ({});
   globalThis.toastr = { error() {} };
   t.after(() => Object.assign(globalThis, previous));
   return { host, names };

@@ -74,8 +74,22 @@ function errorCatched(fn) { return async (...args) => { assertCurrent(); const t
 
 export function safeErrorDetails(error, secrets = []) {
   let text = String(error?.message ?? error ?? '未知错误');
+  if (text.startsWith('Invalid regular expression: /')) {
+    // V8 embeds the entire pattern before the flags and the diagnostic.
+    const suffix = text.slice(text.lastIndexOf('/') + 1);
+    const reason = /^[a-z]*: (.+)$/s.exec(suffix);
+    text = reason ? 'Invalid regular expression: ' + reason[1] : 'Invalid regular expression';
+  }
   for (const secret of secrets.filter(Boolean)) text = text.split(secret).join('[已隐藏]');
   return text.replace(/https?:\/\/[^\s<>"']+/gi, '[接口地址已隐藏]').replace(/(Bearer\s+|(?:key|token|authorization)["'\s:=]+)[^\s,;"'}]+/gi, '$1[已隐藏]').slice(0, 1200);
+}
+
+export class WorldInfoContextError extends Error {
+  constructor(cause, apiKey) {
+    const details = safeErrorDetails(cause, [apiKey]);
+    super('整理世界书上下文失败：' + details, { cause });
+    this.details = details;
+  }
 }
 
 export { extractHttpStatus, formatErrorMessage, errorCatched };

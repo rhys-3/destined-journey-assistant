@@ -6,7 +6,9 @@ import { ADAPTER_PROMPTS, OUTPUT_CONTRACT, formatInstruction, activeResultFormat
 import { getActiveWorldbookName } from './worldbook.js';
 import { VARIABLE_WORLD_ENTRIES } from '../preset/definitions.js';
 import { parseRange } from './provenance.js';
-import { escapeRegex, normalizeWorldbookEntries } from './utils.js';
+import { normalizeWorldbookEntries } from './utils.js';
+import { WorldInfoContextError } from './errorHandler.js';
+import { getMaterialBindings, readMaterialSelection, selectedWorldInfo } from './worldMaterials.js';
 
 export const MACROS = [
   ['summary.output_format', '所选输出格式与结果标签要求'],
@@ -27,21 +29,8 @@ function isControlEntry(entry) {
 async function omittedWorldInfo(token) {
   const readBook = helperApi('getWorldbook');
   if (!readBook) return [];
-  const readBindings = [
-    async () => {
-      const character = await helperApi('getCharWorldbookNames')?.('current');
-      return [character?.primary, ...(character?.additional ?? [])];
-    },
-    async () => [await helperApi('getChatWorldbookName')?.('current')],
-    async () => await helperApi('getGlobalWorldbookNames')?.() ?? [],
-  ];
-  const bindings = await Promise.allSettled(readBindings.map(read => read()));
-  checkContext(token);
-  const names = new Set([getActiveWorldbookName()]);
-  for (const result of bindings) {
-    if (result.status === 'fulfilled') for (const name of result.value) names.add(name);
-    else console.warn('总结资料未能读取世界书绑定', result.reason);
-  }
+  const bindings = await getMaterialBindings(token, true);
+  const names = new Set([getActiveWorldbookName(), ...bindings.map(book => book.name)]);
   const books = [...names].filter(Boolean);
   const reads = await Promise.allSettled(books.map(async name => readBook(name)));
   checkContext(token);
@@ -49,10 +38,69 @@ async function omittedWorldInfo(token) {
   reads.forEach((result, index) => {
     if (result.status === 'rejected') { console.warn('总结资料未能读取世界书', books[index], result.reason); return; }
     for (const entry of normalizeWorldbookEntries(result.value)) {
-      if (isControlEntry(entry) && entry.content?.trim()) omitted.add(entry.content.trim());
+      if (!isControlEntry(entry)) continue;
+      const content = entry.content?.trim().replace(/\r\n/g, '\n');
+      if (content) omitted.add(content);
     }
   });
   return [...omitted].sort((a, b) => b.length - a.length);
+}
+
+// ST joins entries with newlines. A matching passage inside an ordinary line stays in the prompt.
+function stripWholeEntry(text, entry) {
+  let match = text.indexOf(entry);
+  if (match < 0) return text;
+
+  const lineBreak = /[\n\r\u2028\u2029]/;
+  let keptFrom = 0;
+  let result = '';
+  while (match >= 0) {
+    let start = match;
+    let end = match + entry.length;
+    while (text[start - 1] === ' ' || text[start - 1] === '\t') start--;
+    while (text[end] === ' ' || text[end] === '\t') end++;
+    if ((start === 0 || lineBreak.test(text[start - 1])) && (end === text.length || lineBreak.test(text[end]))) {
+      result += text.slice(keptFrom, start);
+      keptFrom = text[end] === '\n' ? end + 1 : end;
+      match = text.indexOf(entry, keptFrom);
+    } else {
+      // A multiline match on the next line can overlap this rejected occurrence.
+      let next = match + 1;
+      while (next < text.length && !lineBreak.test(text[next])) next++;
+      match = text.indexOf(entry, next + 1);
+    }
+  }
+  return result + text.slice(keptFrom);
+}
+
+function cleanWorldInfo(text, omitted) {
+  let value = String(text ?? '').replace(/\r\n/g, '\n');
+  for (const entry of omitted) value = stripWholeEntry(value, entry);
+  return value.replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable\s*>/gi, '')
+    .replace(/\[mvu_update\][\s\S]*?\[\/mvu_update\]/gi, '')
+    .replace(/^[ \t]*\[mvu_update\].*$/gim, '').trim();
+}
+
+// Only expand selected templates when an enabled prompt actually asks for world information.
+function usesManualWorldInfo(blocks, customMacros = []) {
+  if (!blocks) return true;
+  const custom = new Map(customMacros.map(macro => [macro.name, macro.content]));
+  const visited = new Set();
+  function referencesWorld(text) {
+    for (const [, name] of (text ?? '').matchAll(/\{\{([\w.-]+)\}\}/g)) {
+      if (name === 'summary.world_before' || name === 'summary.world_after') return true;
+      if (custom.has(name) && !visited.has(name)) {
+        visited.add(name);
+        if (referencesWorld(custom.get(name))) return true;
+      }
+    }
+    return false;
+  }
+  return blocks.some(block => {
+    if (!block.enabled || block.type === BLOCK_TYPES.OLD_SUMMARY) return false;
+    if (block.type === BLOCK_TYPES.BUILTIN_GROUP && block.content === undefined) return true;
+    return referencesWorld(block.type === BLOCK_TYPES.CHAT_MESSAGES ? block.leadText : block.content);
+  });
 }
 
 export async function snapshotContext(params, settings) {
@@ -66,24 +114,24 @@ export async function snapshotContext(params, settings) {
     'summary.world_before': '', 'summary.world_after': '', 'summary.depth': '',
   };
   const scan = st?.getWorldInfoPrompt ?? ctx.getWorldInfoPrompt;
-  if (scan) {
-    const omitted = await omittedWorldInfo(token);
-    const world = await scan([params.scanText ?? values['summary.material']], ctx.chatCompletionSettings?.openai_max_context ?? st?.chatCompletionSettings?.openai_max_context ?? 32000, true, { ...WORLD_SCAN_DATA });
-    checkContext(token);
-    const clean = text => {
-      let value = String(text ?? '').replace(/\r\n/g, '\n');
-      // ST joins whole world-info entries with newlines. A short summary may
-      // also occur inside an ordinary sentence, which must remain intact.
-      for (const entry of omitted) {
-        const block = escapeRegex(entry.replace(/\r\n/g, '\n'));
-        value = value.replace(new RegExp('^[ \\t]*' + block + '[ \\t]*(?:\\n|$)', 'gm'), '');
+  try {
+    const selection = readMaterialSelection();
+    if (selection.mode === 'manual') {
+      if (usesManualWorldInfo(params.promptBlocks, settings?.customMacros)) {
+        const world = await selectedWorldInfo(selection, token);
+        values['summary.world_before'] = world.worldInfoBefore;
+        values['summary.world_after'] = world.worldInfoAfter;
       }
-      return value.replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable\s*>/gi, '')
-        .replace(/\[mvu_update\][\s\S]*?\[\/mvu_update\]/gi, '')
-        .replace(/^[ \t]*\[mvu_update\].*$/gim, '').trim();
-    };
-    values['summary.world_before'] = clean(world?.worldInfoBefore);
-    values['summary.world_after'] = clean(world?.worldInfoAfter);
+    } else if (scan) {
+      const omitted = await omittedWorldInfo(token);
+      const world = await scan([params.scanText ?? values['summary.material']], ctx.chatCompletionSettings?.openai_max_context ?? st?.chatCompletionSettings?.openai_max_context ?? 32000, true, { ...WORLD_SCAN_DATA });
+      checkContext(token);
+      values['summary.world_before'] = cleanWorldInfo(world?.worldInfoBefore, omitted);
+      values['summary.world_after'] = cleanWorldInfo(world?.worldInfoAfter, omitted);
+    }
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    throw new WorldInfoContextError(error, settings?.customApiKey);
   }
   checkContext(token);
   for (const name of Object.values(builtinNames)) {

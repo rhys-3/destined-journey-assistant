@@ -153,13 +153,14 @@ export function mount(target) {
   if(!target)return;
   slot=target;
   if (!activePreset) { target.textContent='当前预设未启用此版本的总结助手'; return; }
-  if(savedPanel) { panel=savedPanel;target.append(panel);savedPanel=null;refreshTaskWidget(panel);return refresh(); }
+  if(savedPanel) { panel=savedPanel;target.append(panel);savedPanel=null;panel._openMaterialSelection?.();refreshTaskWidget(panel);return refresh(); }
   panel=target.ownerDocument.createElement('div');panel.innerHTML=buildPanelHtml(getSettings());
   target.append(panel);bindPanelEvents(panel,getSettings(),reconcileBinding);refreshTaskWidget(panel);refresh();
 }
 export function detach() {
   if(!panel)return;
   panel._flush?.().catch(error=>getHost()?.status(error.message,'error'));
+  panel._closeMaterialSelection?.();
   panel.remove();savedPanel=panel;panel=null;slot=null;
 }
 export function remount() {

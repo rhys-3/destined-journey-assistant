@@ -161,6 +161,29 @@ const buildPanelHtml = (settings) => `
       </div>
     </div>
     <div class="sa-tab-pane" data-pane="worldbook">
+      <section class="sa-section" data-material-selection>
+        <div class="sa-section-header">总结世界书资料</div>
+        <div class="sa-section-body">
+          <div class="sa-material-actions">
+            <div class="sa-btn-group" role="group" aria-label="世界书资料来源">
+              <button type="button" class="sa-btn selected" data-material-mode="auto" aria-pressed="true">自动</button>
+              <button type="button" class="sa-btn" data-material-mode="manual" aria-pressed="false">手选</button>
+            </div>
+            <button type="button" class="sa-btn" data-material-preview>前往请求预览</button>
+          </div>
+          <p class="sa-hint">自动使用酒馆扫描出的前后置资料。手选只使用勾选条目，选择按聊天保存。</p>
+          <p class="sa-hint" data-material-notice role="status" hidden></p>
+          <div data-material-manual hidden>
+            <p class="sa-hint">勾选的条目每批都会用到。预览和生成都会展开其中的宏与模板。</p>
+            <div class="sa-material-actions sa-material-filter">
+              <input class="sa-input" type="search" placeholder="搜索世界书或条目" aria-label="搜索世界书或条目" data-material-search>
+              <button type="button" class="sa-btn" data-material-refresh>刷新资料</button>
+            </div>
+            <p class="sa-hint" data-material-count aria-live="polite"></p>
+            <div class="sa-material-catalog" data-material-catalog></div>
+          </div>
+        </div>
+      </section>
       <section class="sa-section"><div class="sa-section-header">本聊天的总结世界书</div><div class="sa-section-body">
         <div class="sa-bound-book" id="sa-wb-bind-status">${isChatWorldbookBound() ? `已绑定：${escapeHtml(getActiveWorldbookName())}` : '尚未绑定'}</div>
         <p class="sa-hint">首次总结时，如未绑定世界书，会自动创建并绑定本聊天的独立总结书。也可手动选择酒馆已有的世界书；主动解绑后会暂停自动建书。</p>
@@ -178,14 +201,14 @@ const buildPanelHtml = (settings) => `
       <p class="sa-next-task-note">提示词及连接修改在下次任务生效。只保存 &lt;summary_result&gt; 内的最终正文。</p>
       <nav class="sa-prompt-nav" aria-label="提示词分类"><button class="active" data-prompt-page="normal">普通总结</button><button data-prompt-page="mega">大总结</button></nav>
       <div class="sa-prompt-page active" data-prompt-pane="normal">
-        <div class="sa-prompt-toolbar"><span class="sa-hint">按顺序发送；点击条目编辑正文与角色。</span><button class="sa-btn" data-prompt-preview="normal">查看实际请求</button></div>
+        <div class="sa-prompt-toolbar"><span class="sa-hint">按顺序发送；点击条目编辑正文与角色。</span><button class="sa-btn" data-prompt-preview="normal">查看实际请求</button><button class="sa-btn" data-prompt-last="normal">上次发送</button></div>
         <div class="sa-section-header"><span>普通总结提示词</span></div>
         <div class="sa-section-body">
             <div id="sa-blocks-container" class="sa-blocks-container">${renderBlocks(settings.promptBlocks || [], "sa-blocks-container")}</div>
         </div>
       </div>
       <div class="sa-prompt-page" data-prompt-pane="mega">
-        <div class="sa-prompt-toolbar"><span class="sa-hint">整合连续普通总结；可单独编辑与排序。</span><button class="sa-btn" data-prompt-preview="mega">查看实际请求</button></div>
+        <div class="sa-prompt-toolbar"><span class="sa-hint">整合连续普通总结；可单独编辑与排序。</span><button class="sa-btn" data-prompt-preview="mega">查看实际请求</button><button class="sa-btn" data-prompt-last="mega">上次发送</button></div>
         <div class="sa-section-header"><span>大总结提示词</span></div>
         <div class="sa-section-body">
             <div id="sa-mega-blocks-container" class="sa-blocks-container">${renderBlocks(settings.megaPromptBlocks || [], "sa-mega-blocks-container")}</div>

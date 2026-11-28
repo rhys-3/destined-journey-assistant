@@ -1,14 +1,14 @@
-import { getHost } from '../../platform/lifecycle.js';
+import { captureContext, checkContext, getHost } from '../../platform/lifecycle.js';
 import { summarySnapshot } from '../settingsSchema.js';
 import { migrateOldSettings } from '../storage.js';
 import { buildSummaryPromptParams, buildMegaSummaryPromptParams } from '../prompt.js';
-import { prepareGeneration } from '../api.js';
+import { prepareGeneration, lastSentPrompts } from '../api.js';
 import { computeSummaryPlan, computeMegaPlan } from '../summary.js';
-import { snapshotContext } from '../macros.js';
 import { FLAVOR } from '../../flavor.js';
 import { PROMPT_VERSION } from '../archiveDefaults.js';
 
 const legacyPromptFields = ['jailbreakPrompt','jailbreakRole','summaryRulesPrompt','summaryRulesRole','oldSummaryRole','chatMessagesRole','summaryInstruction','summaryInstructionRole'];
+const formatMessages = messages => messages.map((message,index)=>'['+(index+1)+' · '+message.role+']\n'+message.content).join('\n\n');
 
 export function readPromptFile(raw, settings) {
   if (raw?.format !== 'destined-summary-prompts') throw new Error('请选择总结提示词导出文件');
@@ -51,15 +51,24 @@ export function bindPromptTools(panel, settings, {collect,rerender}) {
     }catch(error){report(error);}finally{file.value='';}
   };
   for(const button of panel.querySelectorAll('[data-prompt-preview]'))button.onclick=async()=>{
+    const token=captureContext();
     try{
       const value=summarySnapshot(collect(panel)),kind=button.dataset.promptPreview;
       let params,previewOnly=false;
       if(kind==='normal'){const plan=await computeSummaryPlan();if(plan)params=await buildSummaryPromptParams(plan.startFloor,plan.endFloor,value);}
       else{const plan=await computeMegaPlan();if(plan)params=await buildMegaSummaryPromptParams(plan.summaryNames,null,value);}
-      if(!params){previewOnly=true;params={kind,promptBlocks:kind==='normal'?value.promptBlocks:value.megaPromptBlocks,mergedChatText:'（尚无可生成批次；此处会填入本次实际材料）',scanText:''};params.macroValues=await snapshotContext(params,value);}
+      checkContext(token);
+      if(!params){previewOnly=true;params={kind,promptBlocks:kind==='normal'?value.promptBlocks:value.megaPromptBlocks,mergedChatText:'（尚无可生成批次；此处会填入本次实际材料）',scanText:''};}
       const request=await prepareGeneration(params,value);
+      checkContext(token);
       const note=previewOnly?'当前展示启用条目的结构预览，材料用占位说明表示。':'下面是当前批次展开后的消息，预览不会发送。';
-      await getHost().viewText('展开后的总结请求（不会发送）',note+'\n\n'+request.config.ordered_prompts.map((message,index)=>'['+(index+1)+' · '+message.role+']\n'+message.content).join('\n\n'));
-    }catch(error){report(error);}
+      await getHost().viewText('展开后的总结请求（不会发送）',note+'\n\n'+formatMessages(request.config.ordered_prompts));
+    }catch(error){if(error.name!=='AbortError')report(error);}
+  };
+  for(const button of panel.querySelectorAll('[data-prompt-last]'))button.onclick=async()=>{
+    const kind=button.dataset.promptLast;
+    const messages=lastSentPrompts(kind);
+    const title=kind==='mega'?'上次发送的大总结请求':'上次发送的普通总结请求';
+    await getHost().viewText(title,messages ? formatMessages(messages) : '当前聊天本次打开后还没有发送过这种总结请求。');
   };
 }

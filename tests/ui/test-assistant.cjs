@@ -59,7 +59,7 @@ assert.match(release.created[0],/^blob:/);
 assert.deepEqual(release.revoked,release.created);
 console.log('发布加载器通过实际 Blob URL 导入 ESM 产物，完成一次初始化并释放 URL');
 \n`+source.slice(end);
-source=source.replaceAll('.ui-review/preview.html','.ui-review/assistant-preview.html').replace("path.resolve('.ui-review/chrome-profile')","path.resolve('.ui-review/chrome-assistant-profile')");
+source=source.replaceAll('.ui-review/preview.html','.ui-review/assistant-preview.html').replace("path.resolve('.ui-review/chrome-profile')",'assistantProfile');
 // A non-loopback hostname makes Chrome enforce real insecure-context API exposure.
 source=source.replace('const browser=spawn(',`const httpServer=require('node:http').createServer((request,response)=>{
   if (request.url === '/loader.js' || request.url === '/bundle.js') {
@@ -71,6 +71,12 @@ source=source.replace('const browser=spawn(',`const httpServer=require('node:htt
   response.end(fs.readFileSync('.ui-review/assistant-preview.html'));
 });
 await new Promise((resolve,reject)=>{httpServer.once('error',reject);httpServer.listen(0,'127.0.0.1',resolve);});
+// A previous run's Chrome state can interfere with native pointer hit testing.
+const profileParent=fs.realpathSync('.ui-review');
+const assistantProfile=fs.mkdtempSync(path.join(profileParent,'chrome-assistant-profile-'));
+process.once('exit',()=>{
+  if(path.dirname(assistantProfile)===profileParent)fs.rmSync(assistantProfile,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+});
 const browser=spawn(`)
   .replace("['--headless=new',","['--headless=new','--no-proxy-server','--host-resolver-rules=MAP dja-uuid.test 127.0.0.1',")
   .replace("'file:///'+path.resolve('.ui-review/assistant-preview.html').replaceAll('\\\\','/')","'http://dja-uuid.test:'+httpServer.address().port+'/'")

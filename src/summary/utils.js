@@ -85,6 +85,4 @@ const tagsToString = (tags) => {
   return tags.filter(Boolean).join(', ');
 };
 
-const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-export { clampInt, escapeHtml, compressRanges, makeSummaryEntryName, parseSummaryEntryName, makeMegaSummaryEntryName, parseMegaSummaryEntryName, isMegaSummaryEntry, normalizeWorldbookEntries, parseTagString, tagsToString, escapeRegex };
+export { clampInt, escapeHtml, compressRanges, makeSummaryEntryName, parseSummaryEntryName, makeMegaSummaryEntryName, parseMegaSummaryEntryName, isMegaSummaryEntry, normalizeWorldbookEntries, parseTagString, tagsToString };

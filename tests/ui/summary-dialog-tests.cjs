@@ -191,6 +191,7 @@ module.exports = async (cdp, evaluate) => {
   for(const type of ['keyDown','keyUp'])await cdp('Input.dispatchKeyEvent',{type,key:'ArrowUp',code:'ArrowUp',windowsVirtualKeyCode:38,modifiers:1});await pause(900);
   await check('条目可以移回原位','ui.summary.capture().promptBlocks[0].id==="jailbreak"');
   await require('./usability-tests.cjs')(cdp,evaluate,{click,fill,choose,check,pause,confirm,cancel});
+  await require('./material-selection-tests.cjs')(evaluate, { click, fill, check, cancel, pause });
   console.log(results);
   fs.writeFileSync('.ui-review/summary-dialog-results.json', JSON.stringify(results, null, 2));
 };

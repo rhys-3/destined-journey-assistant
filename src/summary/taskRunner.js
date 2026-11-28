@@ -6,12 +6,15 @@ import { extractSummaryResult, validateResultBody, IncompleteSummaryError } from
 import { sourcesMatch, fingerprint } from './provenance.js';
 import { beginTask, checkTask, updateTask, finishTask, getTask, taskRunning, waitForRetry, taskBatchFields } from './taskState.js';
 import { getHost, cancelOwnRequests } from '../platform/lifecycle.js';
-import { safeErrorDetails, extractHttpStatus, summaryRequestMessage, NO_AI_BODY_MESSAGE } from './errorHandler.js';
+import { safeErrorDetails, extractHttpStatus, summaryRequestMessage, NO_AI_BODY_MESSAGE, WorldInfoContextError } from './errorHandler.js';
 
 const finished=batch=>['complete','skipped','paused'].includes(batch.phase);
 function failure(error, stage, settings) {
   if (stage === 'preparing' && error.message === NO_AI_BODY_MESSAGE) {
     return { phase: 'pending', errorKind: 'material', message: NO_AI_BODY_MESSAGE, details: NO_AI_BODY_MESSAGE };
+  }
+  if (error instanceof WorldInfoContextError) {
+    return { phase: 'pending', errorKind: 'worldInfo', message: '整理世界书上下文失败', details: error.details };
   }
   const details = safeErrorDetails(error, [settings.customApiKey]);
   if (stage !== 'generating' && /来源|世界书已改变|原始总结/.test(error.message)) {
