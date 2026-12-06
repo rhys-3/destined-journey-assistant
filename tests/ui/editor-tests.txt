@@ -47,7 +47,8 @@
  ui.closePromptEditor(true);ui.openPromptEditor(created);field('content','跨预设草稿');const loaded=getLoadedPresetName;window.getLoadedPresetName=()=> 'another';ui.reconcilePreset('切换预设');await ui.savePromptEditor();
  check('切换预设自动锁定并阻止旧草稿保存',!ui.state.editorUnlocked&&ui.state.promptEditor.contextChanged&&data.prompts.find(p=>p.id===created).content==='新内容');window.getLoadedPresetName=loaded;
  ui.closePromptEditor(true);ui.state.activeTab='tools';ui.render();check('工具页不再有缓存专用块与开关',!q('[data-placement-block="cache"]')&&!q('[data-key="prompt:'+id+'"]'));
- ui.state.activeTab='daily';ui.render();check('日常页顶部保留噪声卡且其中没有缓存开关',q('.content').children[1]?.matches('[data-noise-controls]')&&q('[data-noise-controls] .card-title h4')?.textContent==='输入噪声'&&!q('[data-noise-controls] [data-key]')&&!q('[data-noise-controls] [data-action="entry-edit"]'));
+ ui.state.activeTab='daily';ui.render();check('日常页不再渲染噪声卡',!q('[data-noise-controls]'));
+ ui.state.activeTab='tools';ui.state.disclosures.delete('noise-controls');ui.render();check('噪声位于模型与工具且默认折叠、其中没有缓存开关',q('details[data-noise-controls][data-disclosure="noise-controls"][data-anchor="noise"]')?.open===false&&q('[data-noise-controls] .card-title h4')?.textContent==='输入噪声'&&!q('[data-noise-controls] [data-key]')&&!q('[data-noise-controls] [data-action="entry-edit"]'));
  for(const tab of ['daily','style','tools']){ui.state.activeTab=tab;ui.render();check(tab+' 不展示必需条目开关',[...ui.PROTECTED_IDS].every(id=>!q('[data-key="prompt:'+id+'"]')));}
  ui.state.editorUnlocked=true;ui.closePanel();ui.openPanel();await ui.settle();check('关闭再打开自动恢复锁定',!ui.state.editorUnlocked);
  data=original;stored=savedOriginal;ui.reconcilePreset('还原测试');ui.state.activeTab='advanced';ui.state.entryFilter='all';ui.state.search='';ui.render();

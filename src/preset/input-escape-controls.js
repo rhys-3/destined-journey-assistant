@@ -38,11 +38,11 @@ export function createInputEscapeControls(ctx) {
   function renderGeminiReasoningControl() {
     const value = ctx.readGeminiReasoningControl();
     const disabled = !value.supported || ctx.state.workspaceBusy ? 'disabled' : '';
-    return `<article class="card input-escape-controls" data-gemini-reasoning-controls aria-label="Gemini 推理强度">
+    return `<article class="card input-escape-controls" data-gemini-reasoning-controls data-anchor="gemini-reasoning" aria-label="Gemini 推理强度">
       <div class="card-title">
         <div>
           <h4>Gemini 随请求发送低推理强度（low）</h4>
-          <p>仅在 Gemini 适配时生效，默认开启。随剧情与讨论请求附带 <code>reasoning_effort: low</code>，可配合预设稳定压制原生思考；关闭后改为跟随酒馆当前设置（后台总结可在「总结 → 提示词」中单独设置）。</p>
+          <p>仅在 Gemini 适配时生效，默认开启。随剧情与讨论请求附带 <code>reasoning_effort: low</code>，压制 Gemini 原生思考，减少对齐拒答和思考过久导致的超时；关闭后改为跟随酒馆当前设置（后台总结可在「总结 → 提示词」中单独设置）。若报 <code>Budget 0</code> 一类思考预算错误，请检查连接配置里的附加参数，而不是这个开关。</p>
         </div>
         <label class="switch" title="${value.enabled ? '关闭' : '开启'}">
           <input type="checkbox" role="switch" aria-label="Gemini 随请求发送低推理强度" data-action="gemini-low-reasoning" ${value.enabled ? 'checked' : ''} ${disabled}>
@@ -60,11 +60,19 @@ export function createInputEscapeControls(ctx) {
     const capDisabled = !value.supported || ctx.state.workspaceBusy || value.mode !== 'image' ? 'disabled' : '';
     const modeHelp = MODE_DESCRIPTIONS[value.mode] ?? '';
     const selectedCount = INPUT_ESCAPE_SECTIONS.filter(key => value.sections?.[key]).length;
-    return `<article class="card input-escape-controls" data-input-escape-controls aria-label="Gemini 输入转义">
+    const status = !value.supported
+      ? '仅 Gemini 适配生效'
+      : value.enabled
+        ? `已开启 · ${INPUT_ESCAPE_LABELS[value.mode] ?? value.mode} · ${selectedCount}/${INPUT_ESCAPE_SECTIONS.length} 板块`
+        : '已关闭 · 遇到 PROHIBITED_CONTENT 或拒绝输入时临时开启';
+    const foldOpen = ctx.state.disclosures.has('input-escape');
+    return `<details class="settings-fold input-escape-fold" data-input-escape-controls data-disclosure="input-escape" data-anchor="input-escape" ${foldOpen ? 'open' : ''}>
+      <summary><span><strong>Gemini 输入转义（防输入外审）</strong><small data-input-escape-summary>${ctx.escapeHtml(status)}</small></span><span class="fold-chevron" aria-hidden="true">⌄</span></summary>
+      <div class="fold-body"><article class="card input-escape-controls" aria-label="Gemini 输入转义">
       <div class="card-title">
         <div>
           <h4>Gemini 输入转义</h4>
-          <p>仅在 Gemini 适配时生效，平时不用开；遇到 <code>PROHIBITED_CONTENT</code> 报错或固定道歉这类输入外审拦截时再临时开启，通过后即可关闭。剧情与讨论模式均生效，不改动本地聊天记录（后台总结可在「总结 → 提示词」中单独开启轻度／重度转义）。</p>
+          <p>仅在 Gemini 适配时生效，平时不用开；遇到 <code>PROHIBITED_CONTENT</code> 报错、还没开始写就被拒绝或固定道歉这类输入外审拦截时再临时开启，建议按轻度 → 重度 → 图片逐级尝试。剧情与讨论模式均生效，不改动本地聊天记录（后台总结可在「总结 → 提示词」中单独开启轻度／重度转义）。转义可能略微影响模型对细节的把握或增加输入消耗，通过外审后建议关闭。</p>
         </div>
         <label class="switch" title="${value.enabled ? '关闭' : '开启'}">
           <input type="checkbox" role="switch" aria-label="Gemini 输入转义" data-action="input-escape-enabled" ${value.enabled ? 'checked' : ''} ${disabled}>
@@ -105,7 +113,8 @@ export function createInputEscapeControls(ctx) {
         <span class="input-escape-mode-help">${value.mode === 'image' ? '适配最多支持 3 张图的渠道；默认关闭，开启后自动调整排版压缩至 3 张以内。' : '切换到「图片转义」后可启用此项。'}</span>
       </div>
       <p class="field-error" data-input-escape-error role="status">${ctx.escapeHtml(value.error)}</p>
-    </article>`;
+    </article></div>
+    </details>`;
   }
 
   return { renderGeminiReasoningControl, renderInputEscapeControls };

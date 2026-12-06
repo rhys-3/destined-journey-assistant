@@ -21,6 +21,16 @@ export function createAppearance(ctx) {
     }
   }
 
+  // The first-run banner state is browser-local UI state only; it never enters
+  // the preset, script variables or named configurations.
+  function isWelcomeDismissed() {
+    return loadUiState().welcomeDismissed === true;
+  }
+
+  function dismissWelcome() {
+    return saveUiState({ ...loadUiState(), welcomeDismissed: true });
+  }
+
   function renderThemeControl() {
     return '<div class="appearance-controls"><label class="theme-control" title="界面主题，仅保存在当前浏览器"><span>主题</span><select data-action="ui-theme" aria-label="界面主题">'
       + ctx.UI_THEMES.map(theme => '<option value="' + theme.id + '"' + (ctx.currentTheme === theme.id ? ' selected' : '') + '>' + theme.label + '</option>').join('')
@@ -370,6 +380,8 @@ export function createAppearance(ctx) {
   return {
     loadUiState,
     saveUiState,
+    isWelcomeDismissed,
+    dismissWelcome,
     renderThemeControl,
     normalizeTransparency,
     applyTransparency,

@@ -8,7 +8,7 @@ import {PANEL_CSS} from '../ui/styles.js';
 const host=document.createElement('div');document.body.append(host);const shadow=host.attachShadow({mode:'open'});
 shadow.innerHTML='<style>'+PANEL_CSS+'</style><div class="destined-root"><section class="panel" style="inset:12px;width:auto;height:auto;min-width:0"><main class="content"></main></section></div>';
 const value={supported:true,enabled:false,mode:'fixed',segments:10,estimatedTokens:2500,text:'',error:'',busy:false};
-const state={disclosures:new Set(),editorUnlocked:true,workspaceBusy:false};
+const state={disclosures:new Set(['noise-controls']),editorUnlocked:true,workspaceBusy:false};
 const ctx={state,shadow,readNoiseControl:()=>({...value}),escapeHtml:s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),showErrorToast:e=>window.testFailure=String(e),async setNoiseSetting(key,v){window.noiseWrites++;if(window.failNoiseSave){ctx.renderActiveContent();throw Error('模拟保存失败');}value[key]=v;if(value.enabled){value.estimatedTokens=value.segments*250;value.text='Example log '.repeat(value.segments);}ctx.renderActiveContent(); },async regenerateNoise(){window.noiseRegenerations++;value.text='Replacement noise '.repeat(150);ctx.renderActiveContent();}};
 ctx.previewNoiseSegments=segments=>({segments,estimatedTokens:segments*250,text:'Example log '.repeat(segments)});
 Object.assign(ctx,createNoiseControls(ctx));
@@ -62,11 +62,12 @@ if (modernLength) {`);
 const start=source.indexOf('console.log(await evaluate'),end=source.indexOf("await cdp('Browser.close');",start);
 const runIsolated=async(cdp,evaluate)=>{
  const q=selector=>`ui.shadow.querySelector(${JSON.stringify(selector)})`;
- assert(await evaluate(`${q('[data-action=noise-enabled]')}.checked===false&&${q('[data-action=noise-segments]')}.value==='10'`));
+ assert(await evaluate(`${q('[data-action=noise-enabled]')}.checked===false&&${q('[data-action=noise-segments]')}.value==='10'&&${q('details[data-noise-controls]')}.open&&${q('[data-noise-summary]')}.textContent==='已关闭 · 怀疑被渠道路由到小模型或触发标记时开启'&&${q('.noise-fold summary strong')}.textContent==='输入噪声（防路由）'`));
  await evaluate(`${q('[data-action=noise-enabled]')}.click();new Promise(r=>setTimeout(r,10))`);
  assert.equal(await evaluate('noiseWrites'),1);
+ assert(await evaluate(`${q('[data-noise-summary]')}.textContent==='已开启 · 10 段（约 2500 tokens）· 固定'`));
  await evaluate(`(()=>{window.dragNode=${q('[data-action=noise-segments]')};window.previewNode=${q('[data-noise-preview-text]')};dragNode.focus();for(let n=10;n<=48;n++){dragNode.value=n;dragNode.dispatchEvent(new Event('input',{bubbles:true}));}})()`);
- assert(await evaluate(`noiseWrites===1&&dragNode===${q('[data-action=noise-segments]')}&&ui.shadow.activeElement===dragNode&&previewNode===${q('[data-noise-preview-text]')}&&${q('[data-noise-segment-value]')}.textContent==='约 12000 tokens'&&previewNode.textContent==='Example log '.repeat(48)`));
+ assert(await evaluate(`noiseWrites===1&&dragNode===${q('[data-action=noise-segments]')}&&ui.shadow.activeElement===dragNode&&previewNode===${q('[data-noise-preview-text]')}&&${q('[data-noise-segment-value]')}.textContent==='约 12000 tokens'&&previewNode.textContent==='Example log '.repeat(48)&&${q('[data-noise-summary]')}.textContent==='已开启 · 48 段（约 12000 tokens）· 固定'`));
  await evaluate(`dragNode.dispatchEvent(new Event('change',{bubbles:true}));new Promise(r=>setTimeout(r,10))`);
  assert.equal(await evaluate('ui.value.segments'),48);
  await evaluate(`(()=>{const s=${q('[data-action=noise-segment-number]')};s.value=24;s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -93,12 +94,19 @@ const runIsolated=async(cdp,evaluate)=>{
   const shot=await cdp('Page.captureScreenshot',{format:'png'});fs.writeFileSync('.ui-review/noise-'+width+'.png',Buffer.from(shot.data,'base64'));
  }
  await evaluate('ui.value.supported=false;ui.render()');
+ assert(await evaluate(`${q('[data-noise-summary]')}.textContent==='当前模型头部未启用噪声宏'`));
+ await evaluate(`ui.state.disclosures.delete('noise-controls');ui.shadow.querySelector('details[data-noise-controls]').open=false;ui.render()`);
+ assert(await evaluate(`!${q('details[data-noise-controls]')}.open`),'noise fold must stay closed when not requested');
 assert(await evaluate(`${q('[data-action=noise-enabled]')}.disabled&&${q('[data-action=noise-segments]')}.disabled&&!${q('.noise-cache-row')}&&!${q('[data-noise-controls] [data-key]')}&&${q('[data-noise-controls] .card-title h4')}.textContent==='输入噪声'`));
- console.log('分段噪声UI：连续input保留节点/焦点并更新预览、change保存、整数范围、失败恢复、模式预览、协议禁用及三宽度布局通过（模拟宿主）');
+ console.log('分段噪声UI：默认折叠与摘要状态、连续input保留节点/焦点并更新预览、change保存、整数范围、失败恢复、模式预览、协议禁用及三宽度布局通过（模拟宿主）');
 };
 const runIntegrated=async(cdp,evaluate)=>{
- await evaluate('ui.state.activeTab="daily";ui.render();ui.settle()');
- assert(await evaluate(`ui.shadow.querySelector('.content').children[1].matches('[data-noise-controls]')&&!ui.shadow.querySelector('[data-noise-controls] [data-key]')&&!ui.shadow.querySelector('[data-noise-controls] [data-action=entry-edit]')&&ui.shadow.querySelectorAll('[data-key="prompt:'+ui.IDS.resetCache+'"]').length===0`));
+ await evaluate('ui.state.activeTab="daily";ui.render()');
+ assert(await evaluate(`!ui.shadow.querySelector('[data-noise-controls]')`),'daily page must not render the noise fold');
+ await evaluate('ui.state.activeTab="tools";ui.state.disclosures.delete("noise-controls");ui.render();ui.settle()');
+ assert(await evaluate(`(()=>{const fold=ui.shadow.querySelector('details[data-noise-controls]');return !!fold&&!fold.open&&fold.dataset.anchor==='noise'&&fold.previousElementSibling?.matches('[data-gemini-protection]')&&fold.querySelector('[data-noise-summary]').textContent.startsWith('已关闭')})()`),'noise fold must sit below the Gemini area and start collapsed');
+ await evaluate(`ui.shadow.querySelector('details[data-noise-controls] > summary').click();new Promise(r=>setTimeout(r,30))`);
+ assert(await evaluate(`ui.shadow.querySelector('details[data-noise-controls]').open&&!ui.shadow.querySelector('[data-noise-controls] [data-key]')&&!ui.shadow.querySelector('[data-noise-controls] [data-action=entry-edit]')&&ui.shadow.querySelectorAll('[data-key="prompt:'+ui.IDS.resetCache+'"]').length===0`));
  assert(await evaluate(`ui.noise.readNoiseControl().segments===24&&ui.noise.readNoiseControl().estimatedTokens===6000`));
  assert(await evaluate(`nativeMacros.has('destined_prompt_noise')&&nativeMacros.get('destined_prompt_noise')()===''`));
  assert(await evaluate(`['GENERATION_AFTER_COMMANDS','GENERATION_ENDED','GENERATION_STOPPED','CHAT_COMPLETION_SETTINGS_READY'].every(name=>handlers.get(name)?.length)`));
@@ -157,13 +165,13 @@ const runIntegrated=async(cdp,evaluate)=>{
  assert(await evaluate(`(()=>{ui.state.activeTab='advanced';ui.state.entryFilter='all';ui.render();return !!ui.shadow.querySelector('[data-action=prompt-open][data-id="'+ui.IDS.resetCache+'"]');})()`),'retired cache entry must stay reachable in the native entry list');
  for(const [width,height] of [[1280,960],[390,844],[320,640]]){
   await cdp('Emulation.setDeviceMetricsOverride',{width,height,screenWidth:width,screenHeight:height,deviceScaleFactor:1,mobile:width<720});
-  await evaluate('ui.state.activeTab="daily";ui.render()');
+  await evaluate('ui.state.activeTab="tools";ui.render()');
   const layout=await evaluate(`(()=>{const c=ui.shadow.querySelector('.content'),r=ui.shadow.querySelector('.panel').getBoundingClientRect();return{overflow:c.scrollWidth>c.clientWidth+1,outside:r.left<0||r.right>innerWidth+1}})()`);
   assert(!layout.overflow&&!layout.outside,JSON.stringify(layout));
   const shot=await cdp('Page.captureScreenshot',{format:'png'});fs.writeFileSync('.ui-review/noise-integrated-'+width+'.png',Buffer.from(shot.data,'base64'));
  }
  await evaluate('globalThis.__destinedJourneyAssistant.destroy()');assert(await evaluate(`!nativeMacros.has('destined_prompt_noise')`));
- console.log('真实分段噪声runtime+模拟宿主：旧tokens迁移、启用持久化、连续拖动无保存/网络/节点替换、段数预览、change保存、固定/随机/dry-run、原生宏注销、缓存编辑及三宽度布局通过');
+ console.log('真实分段噪声runtime+模拟宿主：日常页移除、模型与工具默认折叠、旧tokens迁移、启用持久化、连续拖动无保存/网络/节点替换、段数预览、change保存、固定/随机/dry-run、原生宏注销、缓存编辑及三宽度布局通过');
 };
 const run = integrated ? runIntegrated : runIsolated;
 source=source.slice(0,start)+`await (${run.toString()})(cdp,evaluate);\n`+source.slice(end);

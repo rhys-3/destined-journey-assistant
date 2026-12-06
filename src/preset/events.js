@@ -6,7 +6,9 @@ import { updateBodyPoolDraft } from './body-pool-controls.js';
 // Dependencies use live accessors so asynchronous operations share the current state.
 export function createEvents(ctx) {
   let searchCompositionTarget = null;
+  let backdropDownTarget = null;
   function isSearchComposing() { return !!searchCompositionTarget?.isConnected; }
+  function recordBackdropDown(event) { backdropDownTarget = event.target; }
   // A dialogue number only applies while the dialogue entry is on; choosing one
   // leaves the 自由 mode. Returns whether the entry was switched on.
   function enableDialogueEntry(field) {
@@ -66,6 +68,14 @@ export function createEvents(ctx) {
       return ctx.openPromptEditor(editor.id);
     }
     if (ctx.state.promptEditor) return;
+    if (action === 'guide-jump') return ctx.guideJump({ tab: target.dataset.tab, anchor: target.dataset.anchor, disclosure: target.dataset.disclosure, summaryTab: target.dataset.summaryTab });
+    if (action === 'guide-zoom') return ctx.openGuideImage?.(target.dataset.image);
+    if (action === 'dismiss-welcome') return ctx.dismissWelcomeBanner();
+    if (action === 'enable-edit-mode') {
+      if (ctx.state.reorderSaving || ctx.state.editorUnlocked) return;
+      ctx.state.editorUnlocked = true;
+      return ctx.render();
+    }
     if (action === 'body-pool-reset') return ctx.resetBodyPool().catch(ctx.showErrorToast);
     if (action === 'noise-mode' || action === 'noise-regenerate') {
       const task = action === 'noise-mode' ? ctx.setNoiseSetting('mode', target.dataset.value) : ctx.regenerateNoise();
@@ -75,8 +85,11 @@ export function createEvents(ctx) {
       return ctx.setInputEscapeSetting('mode', target.dataset.value).catch(ctx.showErrorToast);
     }
     if (action === 'close') return ctx.closePanel();
-    if (action === 'close-backdrop' && event.target === target) return ctx.closePanel();
-    if (action === 'close-style-editor' && event.target === target) {
+    if (action === 'close-backdrop' || action === 'close-style-editor') {
+      const startedOnBackdrop = event.detail === 0 || backdropDownTarget === target;
+      backdropDownTarget = null;
+      if (event.target !== target || !startedOnBackdrop) return;
+      if (action === 'close-backdrop') return ctx.closePanel();
       ctx.state.styleEditor = null;
       return ctx.renderStyleEditorLayer();
     }
@@ -145,6 +158,7 @@ export function createEvents(ctx) {
       if (input) input.value = target.dataset.value;
       const error = card?.querySelector(`[data-field-error="${target.dataset.field}"]`);
       if (error) error.textContent = '';
+      if (target.dataset.field === 'hanzi') ctx.updateLengthTip(card);
       return task.catch(ctx.showErrorToast);
     }
     if (action === 'field-custom') {
@@ -308,6 +322,7 @@ export function createEvents(ctx) {
       const card = target.closest('.numeric-card');
       card?.querySelectorAll('.chips button').forEach(button => button.classList.toggle('selected', button.dataset.action === 'field-custom'));
       const error = card?.querySelector(`[data-field-error="${key}"]`);
+      if (key === 'hanzi') ctx.updateLengthTip(card);
       const valid = key === 'hanzi'
         ? /^\d+$/u.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0
         : /^-?\d+$/u.test(value);
@@ -322,6 +337,7 @@ export function createEvents(ctx) {
     if (action === 'length-number') {
       const value = String(target.value ?? '').trim();
       const error = target.closest('.numeric-card')?.querySelector('[data-length-error]');
+      ctx.updateLengthTip(target.closest('.numeric-card'));
       if (!/^\d+$/u.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) <= 0) {
         if (error) error.textContent = value ? '请输入有效的正整数。' : '字数不能为空。';
         return;
@@ -437,6 +453,8 @@ export function createEvents(ctx) {
       if (event.target.open) ctx.state.disclosures.add(id);
       else ctx.state.disclosures.delete(id);
     }, true);
+    ctx.app.addEventListener('pointerdown', recordBackdropDown, true);
+    ctx.app.addEventListener('mousedown', recordBackdropDown, true);
     ctx.app.addEventListener('pointerdown', ctx.handlePromptSortPointerDown);
     ctx.app.addEventListener('pointerdown', ctx.handleOrbPointerDown);
     ctx.app.addEventListener('pointerdown', ctx.handlePanelPointerDown);

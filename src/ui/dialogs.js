@@ -73,7 +73,10 @@ export function createDialogs({ getRoot, open }) {
         if((result==='__form__'||result==='__render__')&&validate){const message=validate(value);if(message){error.textContent=message;error.hidden=false;error.scrollIntoView({block:'nearest'});return;}}
         finish(value);
       };actions.append(button);}
-      backdrop.onclick=e=>{if(e.target===backdrop)cancel();};
+      let backdropDown=false;
+      backdrop.onpointerdown=e=>{backdropDown=e.target===backdrop;};
+      backdrop.onmousedown=e=>{backdropDown=e.target===backdrop;};
+      backdrop.onclick=e=>{const allowed=e.detail===0||backdropDown;backdropDown=false;if(e.target===backdrop&&allowed)cancel();};
       backdrop.onkeydown=e=>{e.stopPropagation();if(e.key==='Escape'){e.preventDefault();cancel();}if(e.key==='Tab'){const fields=[...dialog.querySelectorAll('button,textarea,input,select')];const first=fields[0],last=fields.at(-1);if(e.shiftKey&&root.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&root.activeElement===last){e.preventDefault();first.focus();}}};
       root.querySelector('.destined-root').append(backdrop);fitViewport();
       win.addEventListener('resize',fitViewport);viewport?.addEventListener('resize',fitViewport);viewport?.addEventListener('scroll',fitViewport);

@@ -147,7 +147,7 @@ export function createCustomModels(ctx) {
   }
 
   function renderConfigurationsTab() {
-    const header = ctx.renderSectionHeader('配置管理', '按范围保存与切换。');
+    const header = ctx.renderSectionHeader('配置管理', '保存多套常用配置（如不同玩法或模型方案）随时一键切换；切换前会自动留恢复点。');
     const { configuration_library_error, configuration_library_issues } = ctx.state.config;
     if (configuration_library_error) return header + '<div class="warning">' + ctx.escapeHtml(configuration_library_error) + '</div>' + configButton('configuration-reset-library', '重置配置库');
     const library = ctx.configLibrary();

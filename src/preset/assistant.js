@@ -69,6 +69,7 @@ import { createEvents } from './events.js';
 import { createConfigurationSchema } from './configuration-schema.js';
 import { createConfigurations } from './configurations.js';
 import { createCustomModels } from './custom-models.js';
+import { createGuide } from './guide.js';
 import * as summary from '../summary/service.js';
 import { startDiscussion } from '../discussion/service.js';
 import { installToolOutputTransport } from './tool-output.js';
@@ -210,6 +211,9 @@ export async function startPresetAssistant() {
     get legacyAuthorBlock() { return legacyAuthorBlock; },
     get loadProfiles() { return loadProfiles; },
     get loadUiState() { return loadUiState; },
+    get isWelcomeDismissed() { return isWelcomeDismissed; },
+    get dismissWelcome() { return dismissWelcome; },
+    get updateLengthTip() { return updateLengthTip; },
     get macroStops() { return macroStops; },
     get metadataEnriching() { return metadataEnriching; }, set metadataEnriching(value) { metadataEnriching = value; },
     get modelRegistry() { return modelRegistry; },
@@ -438,6 +442,7 @@ export async function startPresetAssistant() {
   Object.assign(ctx, inputEscape, createInputEscapeControls(ctx));
   Object.assign(ctx, createBodyPoolControls(ctx));
   Object.assign(ctx, createSettingLists(ctx));
+  Object.assign(ctx, createGuide(ctx));
   const { openStyleEditor, saveStyleEditor, deleteUserStyle, setStreaming, ensurePromptMetadata, inferPromptMeta } = createStylesEditor(ctx);
   const {
     loadProfiles,
@@ -478,7 +483,8 @@ export async function startPresetAssistant() {
     renderEntryResults,
     toggleHtml,
     choiceButton,
-    disabledAttribute
+    disabledAttribute,
+    updateLengthTip
   } = createRender(ctx);
   const {
     defaultAuthorLayout,
@@ -523,6 +529,8 @@ export async function startPresetAssistant() {
   const {
     loadUiState,
     saveUiState,
+    isWelcomeDismissed,
+    dismissWelcome,
     renderThemeControl,
     normalizeTransparency,
     applyTransparency,
@@ -692,21 +700,21 @@ export async function startPresetAssistant() {
     // stopReason: complete | single (one-call reply left open) | empty (a round added nothing) | limit | error | cancelled.
     console.info(`[${SCRIPT_NAME}] 工具输出`, { used: stats.used, streamed: stats.streamed, rounds: stats.rounds, stopReason: stats.stopReason, calls: stats.calls, chunks: stats.toolChunks, chars: stats.toolChars, plainChars: stats.plainChars, arrivals: stats.arrivals, longestWait: gaps.length ? Math.max(...gaps) : null, ending: stats.delivered.slice(-160) });
     if (stats?.kind === 'summary') return;
-    if (!stats.used) toastr.warning('本轮模型没有通过工具交付正文，已按普通回复显示。频繁出现时，当前渠道可能不支持函数调用，可改用非预填充尾部。', BUTTON_NAME);
+    if (!stats.used) toastr.warning('本轮模型没有通过工具交付正文，已按普通回复显示。频繁出现时，可能是与反代的「抗截断」前缀冲突（两边都在套工具调用），可让反代改用无前缀或「假流式」前缀；也可能是当前渠道不支持函数调用，可改用非预填充尾部。', BUTTON_NAME);
     if (stats.stopReason === 'single') {
-      toastr.warning('工具一次调用没有交付完整回复，正文可能不完整。可重新生成，或改用工具两次调用。', BUTTON_NAME, { timeOut: 15000 });
+      toastr.warning('工具一次调用没有交付完整回复，正文可能不完整。可重新生成；回复较长时建议改用工具两次调用，或适当调低正文字数。', BUTTON_NAME, { timeOut: 15000 });
     }
     if (stats.stopReason === 'empty' || stats.stopReason === 'limit') {
-      toastr.warning(`工具输出在 ${stats.rounds} 次请求后仍未写完（${stats.stopReason === 'empty' ? '最后一次没有返回新内容' : '已达请求次数上限'}），正文可能不完整，可重新生成。`, BUTTON_NAME, { timeOut: 15000 });
+      toastr.warning(`工具输出在 ${stats.rounds} 次请求后仍未写完（${stats.stopReason === 'empty' ? '最后一次没有返回新内容' : '已达请求次数上限'}），正文可能不完整，可重新生成；经常出现时可适当调低正文字数。`, BUTTON_NAME, { timeOut: 15000 });
     }
   }
 
   function reportToolOutputRoundError({ status, round }) {
-    toastr.warning(`工具输出第 ${round} 次请求失败（HTTP ${status}），已保留此前收到的内容，正文可能不完整，可重新生成。`, BUTTON_NAME, { timeOut: 15000 });
+    toastr.warning(`工具输出第 ${round} 次请求失败（HTTP ${status}），已保留此前收到的内容，正文可能不完整，可重新生成。${[499, 502].includes(Number(status)) ? '反复出现时，可能与反代的「抗截断」前缀冲突，可让反代改用无前缀或「假流式」前缀。' : ''}`, BUTTON_NAME, { timeOut: 15000 });
   }
 
   function reportToolOutputTimeout() {
-    toastr.warning('工具输出请求超时（524）：工具输出要等正文完整生成后才一次返回，期间连接没有数据，等待过久会被接口或网关断开。可缩短回复、换用超时更宽松的接口，或切回非预填充尾部。', BUTTON_NAME, { timeOut: 15000 });
+    toastr.warning('工具输出请求超时（524）：工具输出要等正文完整生成后才一次返回，期间连接没有数据，等待过久会被接口或网关断开。建议保持酒馆流式输出开启，反代优先换「假流式」前缀保活；也可适当调低正文字数，改用工具两次调用，或切回非预填充尾部。', BUTTON_NAME, { timeOut: 15000 });
   }
 
   function reportInputEscape(stats) {

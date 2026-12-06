@@ -39,6 +39,7 @@ export function run(plan) {
     if (name === 'ui') command(['tests/ui/test-general.cjs']);
     if (name === 'ui') command(['tests/ui/test-noise.cjs', '--integrated']);
     if (name === 'ui') command(['tests/ui/test-body-pool.cjs']);
+    if (name === 'ui') command(['tests/ui/test-guide-ux.cjs']);
     if (name === 'assistant') command(['tests/ui/test-discussion-records.cjs']);
   }
 }

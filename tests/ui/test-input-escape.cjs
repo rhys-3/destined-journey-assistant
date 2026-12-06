@@ -148,6 +148,11 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
       await ui.settle();
       const card = q('[data-input-escape-controls]');
       if (!card) throw Error('Missing input escape card');
+      if (card.tagName !== 'DETAILS' || card.open || card.dataset.disclosure !== 'input-escape' || card.dataset.anchor !== 'input-escape') throw Error('Input escape must be a collapsed fold by default');
+      if (q('[data-input-escape-summary]')?.textContent !== '已关闭 · 遇到 PROHIBITED_CONTENT 或拒绝输入时临时开启') throw Error('Input escape fold summary mismatch: ' + q('[data-input-escape-summary]')?.textContent);
+      if (!q('section[data-gemini-protection]') || q('.gemini-protection-fold')) throw Error('Gemini area must stay expanded on Gemini');
+      card.open = true;
+      await new Promise(r => setTimeout(r, 20));
       const reasoningToggle = q('[data-action="gemini-low-reasoning"]');
       if (!reasoningToggle || reasoningToggle.checked !== true) throw Error('Gemini low reasoning must default on');
       if (q('[data-gemini-guidelines-controls]')) throw Error('Guidelines card should be removed');
@@ -253,6 +258,8 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
       await ui.selectModelAdapter('Claude');
       await ui.settle();
       const disabledOnClaude = q('[data-action="input-escape-enabled"]').disabled === true;
+      const claudeFold = q('details.gemini-protection-fold[data-disclosure="gemini-protection"]');
+      const foldedOnClaude = !!claudeFold && !claudeFold.open && claudeFold.querySelector('summary small').textContent.includes('无需调整') && !q('section[data-gemini-protection]') && q('[data-input-escape-summary]').textContent === '仅 Gemini 适配生效' && [...claudeFold.querySelectorAll('[data-action="gemini-tail"]')].every(button => button.disabled);
       await window.fetch('/api/backends/chat-completions/generate', {
         method: 'POST',
         body: JSON.stringify({ messages: [{ role: 'user', content: sampleBody }] }),
@@ -262,13 +269,16 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
       // Switch back to Gemini for layout checks.
       await ui.selectModelAdapter('Gemini');
       await ui.settle();
-      return { dims, pngBytes: imgPart.image_url.url.length, disabledOnClaude, claudeUntouched, errors: window.errors };
+      const expandedOnGemini = !!q('section[data-gemini-protection]') && !q('.gemini-protection-fold') && q('[data-input-escape-summary]').textContent.startsWith('已开启 · 图片');
+      return { dims, pngBytes: imgPart.image_url.url.length, disabledOnClaude, foldedOnClaude, expandedOnGemini, claudeUntouched, errors: window.errors };
     })()`);
 
     assert.equal(result.errors.length, 0, JSON.stringify(result.errors));
     assert.equal(result.dims.w, 1120);
     assert.ok(result.dims.h >= 80 && result.dims.h <= 1560, JSON.stringify(result.dims));
     assert.equal(result.disabledOnClaude, true);
+    assert.equal(result.foldedOnClaude, true, 'Gemini area must fold on Claude');
+    assert.equal(result.expandedOnGemini, true, 'Gemini area must expand again on Gemini');
     assert.equal(result.claudeUntouched, true);
 
     for (const [width, height] of [[1280, 960], [390, 844], [320, 640]]) {

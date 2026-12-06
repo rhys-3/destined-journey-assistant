@@ -1,12 +1,13 @@
 {
   "name": "destined-journey-assistant",
-  "version": "3.22.1",
+  "version": "3.23.0",
   "description": "适配命定·黄昏 Prime 的预设管理与聊天总结助手",
   "main": "dist/destined-journey-assistant.js",
   "scripts": {
     "build": "node build.js",
     "test": "node --test tests/*.test.js",
     "test:ui": "node tests/ui/test-ui.cjs",
+    "test:guide": "node tests/ui/test-guide-ux.cjs",
     "version:prepare": "node scripts/prepare-version.mjs",
     "check:cdn": "node scripts/check-cdn.mjs",
     "verify": "node scripts/verify-changes.mjs"

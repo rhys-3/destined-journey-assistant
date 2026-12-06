@@ -1,7 +1,7 @@
 const ACTIVE_STYLE = 'background:#65468b;color:#fff;border-color:#ac8cce;';
 const DISABLED_STYLE = 'opacity:.52;cursor:not-allowed;';
 const MENU_STYLE = 'display:flex;align-items:center;gap:6px;width:100%;border:0;background:transparent;color:inherit;font:inherit;text-align:left;';
-const PANEL_BUTTON_STYLE = 'display:inline-flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;padding:0;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted,currentColor);';
+const PANEL_BUTTON_STYLE = 'display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;width:auto;min-width:32px;height:32px;padding:0 8px 0 6px;border:1px solid var(--line,transparent);border-radius:8px;background:transparent;color:var(--muted,currentColor);font-size:12px;line-height:1;white-space:nowrap;';
 
 function discussionIcon(doc) {
   const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -94,6 +94,10 @@ export function createDiscussionUi({ doc, ctx, onToggle }) {
     panelToggle?.remove();
     panelToggle = button(toggleLabel, onToggle, 'icon-button destined-discussion-button');
     panelToggle.append(discussionIcon(doc));
+    const label = doc.createElement('span');
+    label.className = 'destined-discussion-label';
+    label.textContent = '讨论';
+    panelToggle.append(label);
     heading.prepend(panelToggle);
   };
   const unavailableTitle = ({ busy, unavailableReason }) => busy ? '生成结束后可切换讨论模式' : unavailableReason || '需要支持讨论模式的配套预设与当前聊天';
@@ -112,8 +116,10 @@ export function createDiscussionUi({ doc, ctx, onToggle }) {
     panelToggle.disabled = disabled;
     panelToggle.setAttribute('aria-pressed', String(active));
     panelToggle.setAttribute('aria-label', active ? '关闭讨论模式并返回剧情' : toggleLabel);
-    panelToggle.title = disabled ? unavailableTitle({ busy, unavailableReason }) : (active ? '切换回剧情模式' : toggleLabel);
+    panelToggle.title = disabled ? unavailableTitle({ busy, unavailableReason }) : (active ? '切换回剧情模式' : '开启讨论模式：场外聊剧情，不触发 MVU，也不进入总结');
     panelToggle.style.cssText = PANEL_BUTTON_STYLE + (active ? ACTIVE_STYLE : '') + (disabled ? DISABLED_STYLE : '');
+    const label = panelToggle.querySelector('.destined-discussion-label');
+    if (label) label.textContent = active ? '讨论中' : '讨论';
   };
 
   return {

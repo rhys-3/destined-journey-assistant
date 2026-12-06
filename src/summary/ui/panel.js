@@ -119,7 +119,7 @@ const renderBlocks = (blocks, containerId = "sa-blocks-container") => {
 
 const buildPanelHtml = (settings) => `
 <div class="sa-panel">
-  <div class="sa-workspace-heading"><div><h3>剧情档案</h3><p class="sa-hint">整理剧情、管理记忆与生成规则</p></div><label class="sa-enable"><input type="checkbox" id="sa-enabled" ${settings.enabled ? 'checked' : ''}>自动总结</label></div>
+  <div class="sa-workspace-heading"><div><h3>剧情档案</h3><p class="sa-hint">整理剧情、管理记忆与生成规则；若使用外部总结插件，保持自动总结关闭并按插件要求决定是否关闭「回复摘要」。</p></div><label class="sa-enable"><input type="checkbox" id="sa-enabled" ${settings.enabled ? 'checked' : ''}>自动总结</label></div>
   <div class="sa-generation-actions"><button class="sa-btn sa-btn-primary" id="sa-start-summary">立即总结</button><button class="sa-btn" id="sa-start-custom-summary">指定楼层总结</button><span class="sa-hint">自动开关只控制后续自动任务。</span></div>
   <p class="sa-hint sa-binding-hint" data-binding-hint></p>
   <p id="sa-busy-reason" class="sa-task-reason" hidden></p>

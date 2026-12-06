@@ -118,8 +118,33 @@ export function createSettingLists(ctx) {
       <div class="setting-row-actions"><label class="setting-enabled"><input type="checkbox" aria-label="启用${definition.label}第${index + 1}条" data-action="setting-enabled" data-key="${key}" data-id="${escape(item.id)}" ${item.enabled ? 'checked' : ''} ${available ? '' : 'disabled'}>启用</label>
       ${action('up', '上移', item.id, index === 0)}${action('down', '下移', item.id, index === items.length - 1)}${action('delete', '删除', item.id)}</div></div>`).join('');
     const message = drafts.get(key)?.error || (available ? '' : template.error || ctx.state.config.configuration_error || '设定列表尚未完成迁移。');
-    const hint = key === 'global_settings' ? '填写希望持续生效的设定，可覆盖其它世界设定与角色设定。' : '补充对用户角色的描述要求。';
-    return `<div class="setting-list" data-setting-list="${key}"><p class="setting-hint">${hint}</p>${rows || '<p class="setting-empty">暂无设定，点击下方添加。</p>'}<div class="setting-list-actions">${action('add', '＋ 添加')}${undo.has(key) ? action('undo', '撤销删除') : ''}${key === 'user_additional_settings' ? action('reset', '恢复默认') : ''}</div><div class="field-error" data-setting-error="${key}" role="status">${escape(message)}</div></div>`;
+    const hint = key === 'global_settings' ? '适合放少量需要全程持续生效的硬性规则，可覆盖其它世界设定与角色设定。长篇世界设定建议放进世界书；文风、专项描写规则建议开启顶部「编辑模式」，到对应板块新建条目。' : '补充对用户角色的描述要求。';
+    return `<div class="setting-list" data-setting-list="${key}"><p class="setting-hint">${hint}</p>${rows || '<p class="setting-empty">暂无设定，点击下方添加。</p>'}${key === 'global_settings' ? settingLengthTip(items) : ''}<div class="setting-list-actions">${action('add', '＋ 添加')}${undo.has(key) ? action('undo', '撤销删除') : ''}${key === 'user_additional_settings' ? action('reset', '恢复默认') : ''}</div><div class="field-error" data-setting-error="${key}" role="status">${escape(message)}</div></div>`;
+  }
+
+  // Long global settings are allowed; the tip only suggests moving bulk text elsewhere.
+  const SETTING_LENGTH_TIP_THRESHOLD = 1000;
+
+  function enabledSettingLength(items) {
+    return items.filter(item => item.enabled).reduce((total, item) => total + String(item.text ?? '').length, 0);
+  }
+
+  function settingLengthTip(items) {
+    const total = enabledSettingLength(items);
+    if (!(total > SETTING_LENGTH_TIP_THRESHOLD)) return '';
+    return `<p class="soft-tip" data-setting-length-tip role="note">已启用的全局设定共约 ${total} 字，每轮都会发送。长篇世界设定建议移到世界书，文风或专项规则可用「编辑模式」在对应板块单独建条目，让模型更专注。</p>`;
+  }
+
+  function updateSettingLengthTip(key, items) {
+    if (key !== 'global_settings') return;
+    const list = [...(ctx.shadow?.querySelectorAll('[data-setting-list]') ?? [])].find(node => node.dataset.settingList === key);
+    if (!list) return;
+    const html = settingLengthTip(items);
+    const existing = list.querySelector('[data-setting-length-tip]');
+    if (existing) {
+      if (html) existing.outerHTML = html;
+      else existing.remove();
+    } else if (html) list.querySelector('.setting-list-actions')?.insertAdjacentHTML('beforebegin', html);
   }
 
   function renderList(key, focusId = '') {
@@ -386,6 +411,7 @@ export function createSettingLists(ctx) {
     if (!item) return;
     item.text = target.value;
     resizeSettingInput(target);
+    updateSettingLengthTip(key, items);
     if (isComposing) {
       drafts.set(key, { items, error: '', composing: true });
       return;

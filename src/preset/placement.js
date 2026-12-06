@@ -113,7 +113,7 @@ export function createPlacement(ctx) {
     const ids = new Set();
     const text = (v, max = 100) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
     const common = item => {
-      ctx.assertData(ctx.plainObject(item) && text(item.id) && /^[a-zA-Z0-9:_-]+$/u.test(item.id) && !['__proto__','constructor','prototype','advanced','author','configurations','settings','hidden'].includes(item.id) && !ids.has(item.id), '页面或板块 ID 无效或重复');
+      ctx.assertData(ctx.plainObject(item) && text(item.id) && /^[a-zA-Z0-9:_-]+$/u.test(item.id) && !['__proto__','constructor','prototype','advanced','author','configurations','settings','hidden','guide'].includes(item.id) && !ids.has(item.id), '页面或板块 ID 无效或重复');
       ids.add(item.id);
       ctx.assertData(text(item.label) && Number.isFinite(item.order) && typeof item.hidden === 'boolean', '页面或板块名称、顺序或隐藏状态无效');
       return { id: item.id, label: item.label.trim(), order: item.order, hidden: item.hidden };
@@ -290,7 +290,7 @@ export function createPlacement(ctx) {
 
   function renderPlacementNavigation() {
     const pages=authorLayout().pages.filter(p=>!p.hidden).sort((a,b)=>a.order-b.order);
-    return [...pages,{id:'summary',label:'总结设置'},{id:'settings',label:'设置'}].map((p,index)=>`<button type="button" data-action="tab" data-tab="${ctx.escapeHtml(p.id)}" class="${ctx.state.activeTab===p.id?'active':''}" aria-current="${ctx.state.activeTab===p.id?'page':'false'}"><span class="nav-index" aria-hidden="true">${String(index+1).padStart(2,'0')}</span><strong>${ctx.escapeHtml(p.label)}</strong></button>`).join('');
+    return [...pages,{id:'summary',label:'总结设置'},{id:'settings',label:'设置'},{id:'guide',label:'使用指南'}].map((p,index)=>`<button type="button" data-action="tab" data-tab="${ctx.escapeHtml(p.id)}" class="${ctx.state.activeTab===p.id?'active':''}" aria-current="${ctx.state.activeTab===p.id?'page':'false'}"><span class="nav-index" aria-hidden="true">${String(index+1).padStart(2,'0')}</span><strong>${ctx.escapeHtml(p.label)}</strong></button>`).join('');
   }
 
   function placementEdit(prompt) {
@@ -330,7 +330,7 @@ export function createPlacement(ctx) {
       prompts=prompts.filter(p=>ctx.getPromptGroupId(p)!=='variable-mode');
     }
     if(block.id==='models'){dedicated=ctx.renderModelTab();prompts=prompts.filter(p=>!ctx.MODEL_IDS.has(p.id));}
-    if(block.id==='streaming')dedicated=`<article class="card"><div class="card-title"><h4>流式输出</h4>${ctx.toggleHtml('streaming',ctx.state.preset.settings.should_stream===true)}</div></article>`;
+    if(block.id==='streaming')dedicated=`<article class="card streaming-card"><div class="card-title"><div><h4>流式输出</h4><p>建议保持开启；搭配工具输出或反代「假流式」模型时必须开启。</p></div>${ctx.toggleHtml('streaming',ctx.state.preset.settings.should_stream===true)}</div></article>`;
     if(block.id==='entry-points')dedicated=ctx.renderEntryPointSettings();
     const style=['base-tone','main-style'].includes(block.id);
     if(!dedicated&&!prompts.length&&!style&&!ctx.state.editorUnlocked)return '';
@@ -341,7 +341,7 @@ export function createPlacement(ctx) {
       const children=prompts.filter(p=>p!==expressionMaster);
       const disabled=!expressionMaster.enabled;
       // Presentation order does not move the variable writers behind their reader.
-      return `<section class="placement-section" data-placement-block="${ctx.escapeHtml(block.id)}"><div class="card-title"><h4>${ctx.escapeHtml(block.label)}</h4>${add}</div><div class="expression-master">${renderPlacedPrompt(expressionMaster)}</div>${children.length?`<fieldset class="expression-options" aria-describedby="expression-help" ${disabled?'disabled':''}><legend>可选细则</legend><p id="expression-help">${disabled?'表达约束已关闭，以下选择保留但不生效。':'以下细则随表达约束一同生效。'}</p><div class="placement-list">${children.map(p=>renderPlacedPrompt(p,{disabled})).join('')}</div></fieldset>`:''}</section>`;
+      return `<section class="placement-section" data-placement-block="${ctx.escapeHtml(block.id)}" data-anchor="${ctx.escapeHtml(block.id)}"><div class="card-title"><h4>${ctx.escapeHtml(block.label)}</h4>${add}</div><div class="expression-master">${renderPlacedPrompt(expressionMaster)}</div>${children.length?`<fieldset class="expression-options" aria-describedby="expression-help" ${disabled?'disabled':''}><legend>可选细则</legend><p id="expression-help">${disabled?'表达约束已关闭，以下选择保留但不生效。':'以下细则随表达约束一同生效。'}</p><div class="placement-list">${children.map(p=>renderPlacedPrompt(p,{disabled})).join('')}</div></fieldset>`:''}</section>`;
     }
     const nsfwClass = block.id === NSFW_GROUP ? ' nsfw-modes' : block.id === NSFW_EXTRA ? ' nsfw-options' : '';
     const label = block.id === NSFW_EXTRA && ['成人可选描写','附加描写'].includes(block.label) ? 'NSFW可选' : block.label;
@@ -358,10 +358,18 @@ export function createPlacement(ctx) {
       ? '选择一种模式，切换后自动保存。'
       : block.id === NSFW_EXTRA
         ? '各项独立开关，切换模式时保留选择。'
-        : hasConflict
-          ? '当前同时启用了多个选项，点击下方任一项即可恢复单选。'
-          : '';
-    return `<section class="placement-section${nsfwClass}" data-placement-block="${ctx.escapeHtml(block.id)}"><div class="card-title"><h4>${ctx.escapeHtml(label)}</h4>${add}</div>${help?`<p class="nsfw-section-help">${help}</p>`:''}${dedicated}${prompts.length?`<div class="${listClass}"${listAttr}>${noneCard}${prompts.map(renderPlacedPrompt).join('')}</div>`:''}</section>`;
+        : block.id === 'base-tone'
+          ? (ctx.state.editorUnlocked
+            ? '点击右上角「＋ 新增基调」即可添加，直接写规则正文，保存时自动包裹 <base_tone> 标签。'
+            : '单选，决定整体叙述方式。想新增或修改自定义基调，打开顶部「编辑模式」即可操作，无需手写 XML 标签。')
+          : block.id === 'main-style'
+            ? (ctx.state.editorUnlocked
+              ? '点击右上角「＋ 新增主文风」即可添加，直接写规则正文，保存时自动包裹 <main_writing_style> 标签。'
+              : '单选，决定题材笔调。想新增或修改自定义主文风，打开顶部「编辑模式」即可操作，无需手写 XML 标签。')
+            : hasConflict
+              ? '当前同时启用了多个选项，点击下方任一项即可恢复单选。'
+              : '';
+    return `<section class="placement-section${nsfwClass}" data-placement-block="${ctx.escapeHtml(block.id)}" data-anchor="${ctx.escapeHtml(block.id)}"><div class="card-title"><h4>${ctx.escapeHtml(label)}</h4>${add}</div>${help?`<p class="nsfw-section-help">${ctx.escapeHtml(help)}</p>`:''}${dedicated}${prompts.length?`<div class="${listClass}"${listAttr}>${noneCard}${prompts.map(renderPlacedPrompt).join('')}</div>`:''}</section>`;
   }
 
   function nsfwSelectionSummary(includeExtras) {
@@ -388,8 +396,7 @@ export function createPlacement(ctx) {
   function renderPlacementPage(pageId) {
     const layout=authorLayout(),page=layout.pages.find(p=>p.id===pageId);
     if(!page)return '';
-    let html=ctx.renderSectionHeader(page.label,ctx.state.editorUnlocked?'编辑模式已开启 · 可新增、修改和删除条目':'');
-    if (pageId === 'daily') html += ctx.renderNoiseControls();
+    let html=ctx.renderSectionHeader(page.label,ctx.state.editorUnlocked?'编辑模式已开启 · 可点击条目右侧「编辑」修改正文与简介，或点板块右上角「＋ 新增条目」':'');
     if (pageId === 'custom-settings') html += ctx.renderCustomSettingsTransferCard();
     const blocks=layout.blocks.filter(b=>b.page===pageId&&b.id!=='entry-points'&&!b.hidden).sort((a,b)=>a.order-b.order);
     for(let index=0;index<blocks.length;index++){
