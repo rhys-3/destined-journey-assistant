@@ -5,6 +5,7 @@ import { getActiveWorldbookName, isChatWorldbookBound, getAllSummaryEntriesForDi
 import { getCoverage } from '../worldbook.js';
 import { computeSummaryPreview } from '../summary.js';
 import { floorRange } from './planPreview.js';
+import { formatSummaryModeSummary } from './panel.js';
 /**
  * ui/renderer.js
  * 状态信息与条目列表渲染
@@ -126,6 +127,8 @@ const renderStatusInfo = errorCatched(async () => {
       <span class="sa-status-value">${preview.remainingCount} 楼</span>
       <span class="sa-status-label">API 模式</span>
       <span class="sa-status-value">${settings.apiMode === 'custom' ? '自定义API' : '酒馆主API'} ${model}</span>
+      <span class="sa-status-label">发送模式</span>
+      <span class="sa-status-value">${escapeHtml(formatSummaryModeSummary(settings))}</span>
       <span class="sa-status-label">绑定世界书</span>
       <span class="sa-status-value">${isChatWorldbookBound() ? `✅ ${escapeHtml(getActiveWorldbookName())}` : '❌ 未绑定'}</span>
       <span class="sa-status-label">当前隐藏楼层</span>

@@ -27,6 +27,22 @@ raw.prompts.push({
   extra: { destined_ui: { version: 3, control: 'toggle', order: 10, block: 'variable', group: 'variable-mode', section: 'system', label: '无变量', description: '不通过预设更新世界状态变量' } },
 });
 raw.prompt_order[0].order.push({identifier: noVariableId, enabled: false});
+// The general preset adds 剧情大纲选项 alongside 行动选项 inside the input-options group.
+const storyOutlineId = 'f4b8c3d1-7e29-4a65-9c12-6d3f8a5e1b40';
+raw.prompts.push({
+  identifier: storyOutlineId,
+  name: '🎯 剧情大纲选项',
+  content: '{{addvar::VOID_output_protocols::,RECORDER_STORY_OPTIONS}}{{addvar::VOID_after_protocols::RECORDER_STORY_OPTIONS,}}{{#setvar 选项}}\n<options>\n${剧情大纲选项}\n</options>{{/setvar}}',
+  enabled: false,
+  role: 'system',
+  injection_position: 0,
+  injection_depth: 4,
+  injection_order: 100,
+  extra: { destined_ui: { version: 3, block: 'input-options', group: 'input-options', order: 2, label: '剧情大纲选项', description: '正文后给出指导下一轮走向的叙事大纲选项。' } },
+});
+raw.prompt_order[0].order.push({identifier: storyOutlineId, enabled: false});
+const actionPrompt = raw.prompts.find(p => p.identifier === 'e8ead062-215f-419a-bfe1-95620672533b');
+actionPrompt.extra = { destined_ui: { version: 3, block: 'input-options', group: 'input-options', order: 1, label: '行动选项', description: '正文后给出以用户视角出发的行动建议。' } };
 // The general length entry carries <|字数要求|> without Prime's floor or combat pacing.
 raw.prompts.find(p => p.identifier === '31f1341f-e48c-415e-b917-207d46ea5e77').content = '{{#setvar 字数}}\n<language target="recorder_body">正文、对白与正文内面板使用<|正文语言|>；角色专名、原文引用和代码可按语境保留原语言。</language>\n<length_control requirement="<|字数要求|>" count_scope="narrative_and_dialogue">\n普通叙事与角色对白<|字数要求|>个可见文字字符；不统计空白、HTML/XML标签、代码与信息面板。\n</length_control>{{/setvar}}{{trim}}';
 const convert=(p,enabled)=>({...p,id:p.identifier,enabled,role:p.role??'system',position:p.injection_position===1?{type:'in_chat',depth:p.injection_depth,order:p.injection_order}:{type:'relative'}});

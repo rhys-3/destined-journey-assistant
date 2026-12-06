@@ -7,6 +7,12 @@
  try{
   ui.state.activeTab='daily';ui.render();
   check('没有作者工作台与额外管理入口',!ui.shadow.textContent.includes('作者工作台')&&!q('[data-action="author-enter"]')&&!q('[data-tab="author"]'));
+  const inputButtons=()=>[...q('[data-placement-block="input-options"] .input-options-list').querySelectorAll('[data-action="group"]')];
+  check('Prime 输入选项显示关闭与行动选项',inputButtons().length===2&&inputButtons()[0].textContent==='关闭'&&inputButtons()[0].classList.contains('selected')&&!data.prompts.find(p=>p.id===ui.IDS.actionOptions).enabled);
+  inputButtons()[1].click();await ui.settle();
+  check('Prime 开启行动选项生效',data.prompts.find(p=>p.id===ui.IDS.actionOptions).enabled&&!inputButtons()[0].classList.contains('selected'));
+  inputButtons()[0].click();await ui.settle();
+  check('Prime 点击关闭停用行动选项',!data.prompts.find(p=>p.id===ui.IDS.actionOptions).enabled&&inputButtons()[0].classList.contains('selected'));
   const id=ui.IDS.eventChain,pace=ui.GROUPS['plot-pace'].options[0][0];
   const initialPrompts=structuredClone(data.prompts),enabled=JSON.stringify(data.prompts.map(p=>[p.id,p.enabled]).sort());
   open(id);check('位置编辑仅两个下拉框',ui.shadow.querySelectorAll('[data-action="placement-field"]').length===2);

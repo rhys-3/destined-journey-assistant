@@ -82,6 +82,7 @@ export function createDialogs({ getRoot, open }) {
     });
   }
   return {
+    alert(message, title='提示', okLabel='我知道了') { return show({title,message,cancelValue:true,choices:[[okLabel,true]]}); },
     confirm(message, title='确认操作') { return show({title,message,cancelValue:false,choices:[['确定',true],['取消',false]]}); },
     async prompt(title, value='') {
       const result=await show({title,fields:[{name:'text',label:title,value}],choices:[['保存','__form__'],['取消',null]]});

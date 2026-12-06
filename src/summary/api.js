@@ -3,6 +3,50 @@ import { extractHttpStatus, errorCatched, safeErrorDetails } from './errorHandle
 import { getSettings } from './storage.js';
 import { compilePrompt, generationApi } from './macros.js';
 import { tavernContext } from '../platform/ambient.js';
+import {
+  SUMMARY_TOOL_OUTPUT_MARKER,
+  SUMMARY_LOW_REASONING_MARKER,
+  SUMMARY_TOOL_OUTPUT_NAME,
+  TOOL_OUTPUT_PARAM,
+} from '../preset/tool-output.js';
+
+const escapeRegex = text => text.replace(/[|]/gu, '\\|');
+const TRANSPORT_MARKER_PATTERN = new RegExp(
+  `(?:${escapeRegex(SUMMARY_TOOL_OUTPUT_MARKER)}|${escapeRegex(SUMMARY_LOW_REASONING_MARKER)})[ \\t]*\\r?\\n?`,
+  'gu',
+);
+
+export function stripSummaryTransportMarkers(text) {
+  return String(text ?? '').replace(TRANSPORT_MARKER_PATTERN, '');
+}
+
+export function cleanPreviewMessages(messages) {
+  return (messages ?? []).map(message => ({
+    ...message,
+    content: stripSummaryTransportMarkers(message.content),
+  }));
+}
+
+function unwrapGenerationResponse(raw) {
+  if (typeof raw === 'string') return raw;
+  if (raw && typeof raw === 'object') {
+    const toolText = (Array.isArray(raw.tool_calls) ? raw.tool_calls : [])
+      .filter(call => call?.function?.name === SUMMARY_TOOL_OUTPUT_NAME)
+      .map(call => {
+        try {
+          const parsed = JSON.parse(String(call.function?.arguments ?? '{}'));
+          return typeof parsed?.[TOOL_OUTPUT_PARAM] === 'string' ? parsed[TOOL_OUTPUT_PARAM] : '';
+        } catch {
+          return '';
+        }
+      })
+      .filter(Boolean)
+      .join('\n');
+    if (toolText) return toolText;
+    if (typeof raw.content === 'string') return raw.content;
+  }
+  return String(raw ?? '');
+}
 
 // Retain only the messages handed to the host, for the current chat and session.
 const lastSent = new Map();
@@ -44,7 +88,18 @@ const buildCustomApiConfig = (settings) => {
 
 export async function prepareGeneration(params, settings = getSettings()) {
   const compiled = await compilePrompt(params, settings);
-  const config = { should_stream: settings.streamGeneration, should_silence: true, ordered_prompts: compiled.orderedPrompts, max_chat_history: 0, overrides: { chat_history: { prompts: [], with_depth_entries: false }, world_info_before: '', world_info_after: '', persona_description: '', char_description: '', char_personality: '', scenario: '', dialogue_examples: '' } };
+  const orderedPrompts = compiled.orderedPrompts.map(message => ({ ...message }));
+  const transport = compiled.transport ?? { tailMode: 'no-prefill', lockNativeThinking: false, inputEscapeMode: 'off' };
+  if (transport.tailMode === 'tool' && !orderedPrompts.some(message => String(message.content ?? '').includes(SUMMARY_TOOL_OUTPUT_MARKER))) {
+    const target = orderedPrompts.findLast(message => message.role !== 'assistant');
+    if (target) target.content = `${SUMMARY_TOOL_OUTPUT_MARKER}\n${target.content}`;
+    else orderedPrompts.push({ role: 'user', content: SUMMARY_TOOL_OUTPUT_MARKER });
+  }
+  if (transport.lockNativeThinking && !orderedPrompts.some(message => String(message.content ?? '').includes(SUMMARY_LOW_REASONING_MARKER))) {
+    const target = orderedPrompts.find(message => message.role !== 'assistant') ?? orderedPrompts[0];
+    if (target) target.content = `${SUMMARY_LOW_REASONING_MARKER}\n${target.content}`;
+  }
+  const config = { should_stream: settings.streamGeneration, should_silence: true, ordered_prompts: orderedPrompts, max_chat_history: 0, overrides: { chat_history: { prompts: [], with_depth_entries: false }, world_info_before: '', world_info_after: '', persona_description: '', char_description: '', char_personality: '', scenario: '', dialogue_examples: '' } };
   const custom = { ...buildCustomApiConfig(settings) };
   const st=tavernContext(), context=st?.getContext?.()??{}, active=st?.chatCompletionSettings??context.chatCompletionSettings;
   if(active){
@@ -56,15 +111,22 @@ export async function prepareGeneration(params, settings = getSettings()) {
     }
   }
   if(Object.keys(custom).length)config.custom_api=custom;
-  return { kind: params.kind ?? 'normal', config, prefill: compiled.prefill, resultFormat: compiled.resultFormat, macroValues: compiled.macroValues };
+  return {
+    kind: params.kind ?? 'normal',
+    config,
+    prefill: compiled.prefill,
+    resultFormat: compiled.resultFormat,
+    macroValues: compiled.macroValues,
+    transport,
+  };
 }
 export async function sendPreparedGeneration(prepared, settings = getSettings()) {
   const generate = generationApi();
   if (!generate) throw new Error('需要酒馆助手 generateRaw 接口，请更新或启用酒馆助手');
   return requestGeneration(async config => {
     try {
-      if (prepared.kind) lastSent.set(prepared.kind, { chat: contextKey(), messages: structuredClone(config.ordered_prompts) });
-      const text = String(await generate(config) ?? '').trim();
+      if (prepared.kind) lastSent.set(prepared.kind, { chat: contextKey(), messages: cleanPreviewMessages(config.ordered_prompts) });
+      const text = unwrapGenerationResponse(await generate(config)).trim();
       if (/^\[API\s*(?:错误|error)\]/iu.test(text)) {
         const completesPrefill = prepared.prefill?.includes('<summary_result>') && text.includes('</summary_result>');
         if (!completesPrefill) throw new Error(text);

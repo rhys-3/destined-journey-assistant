@@ -269,6 +269,7 @@ export function createConfigurations(ctx) {
 
   async function applyConfiguration(id) {
     let worldMode = null;
+    let streamingEnabled = false;
     await runWorkspaceOperation('切换配置', async current => {
       const library = requireConfigurationLibrary();
       const source = id === RECOVERY_ID ? library.recovery : library.items.find(item => item.id === id);
@@ -282,7 +283,12 @@ export function createConfigurations(ctx) {
         const next = { ...ctx.clone(ctx.state.config), ...(snapshot ? ctx.clone(snapshot.config) : {}) };
         setLibraryField(next, 'recovery', recovery);
         setLibraryField(next, 'activeId', id === RECOVERY_ID ? null : id);
+        let enabledStreaming = false;
         if(snapshot) {
+          if (id !== RECOVERY_ID) {
+            const currentStream = getPreset('in_use').settings?.should_stream;
+            enabledStreaming = ctx.ensureStreamingForToolOutput?.(snapshot, ctx.modelRegistry(snapshot.config), currentStream) === true;
+          }
           if (FLAVOR.id === 'general') setLibraryField(next, 'pendingWorld', null);
           else {
             worldMode = ctx.variablePresetMode(snapshot);
@@ -298,6 +304,7 @@ export function createConfigurations(ctx) {
           if(complete.summary && current()) { try { await summary.apply(recovery.snapshot.summary); } catch(rollback) { error.message += '；总结配置回滚失败：' + rollback.message; } }
           throw error;
         }
+        streamingEnabled = enabledStreaming;
         ctx.clearSettingDrafts();
         ctx.state.reorderUndo = null; ctx.state.editorUnlocked = false;
       };
@@ -309,6 +316,7 @@ export function createConfigurations(ctx) {
       if (ctx.configLibrary().pendingWorld?.key === ctx.workspaceContextKey()) ctx.setSaveStatus('idle', '配置已应用，世界书待同步；请在日常调整中重新检查。');
       else ctx.setSaveStatus('saved', ctx.worldLink.books.length ? '配置已应用，世界书同步完成。' : '配置已应用，当前没有需要同步的变量世界书。');
     }
+    if (streamingEnabled) ctx.notifyToolOutputStreamingEnabled?.();
   }
 
   return {

@@ -2,7 +2,78 @@ import { escapeHtml } from '../utils.js';
 import { renderTagEditor } from './tagEditor.js';
 import { getActiveWorldbookName, isChatWorldbookBound } from '../worldbook.js';
 import { renderVisibilityPanel } from './visibilityView.js';
-import { CHOICE_GROUP_LABELS } from '../archiveDefaults.js';
+import {
+  CHOICE_GROUP_LABELS,
+  SUMMARY_TAIL_MODES,
+  SUMMARY_TAIL_LABELS,
+  SUMMARY_INPUT_ESCAPE_MODES,
+  SUMMARY_INPUT_ESCAPE_LABELS,
+  SUMMARY_NATIVE_THINKING_LABELS,
+} from '../archiveDefaults.js';
+
+export const TAIL_MODE_HELP = Object.freeze({
+  'no-prefill': '常规发给模型，兼容绝大多数官方接口与反代；平时优先选这项。',
+  prefill: '在消息末尾预先填好一段 AI 开头，强约束输出标签格式；部分反代或模型不支持预填充时请换回「非预填充」。',
+  tool: '把总结结果包装为一次函数工具调用返回，再自动还原为正文，可减少截断或格式跑偏；无需开启酒馆的函数调用，需开启「流式生成总结」（切换时若未开启会自动打开）。',
+});
+
+export const NATIVE_THINKING_HELP = Object.freeze({
+  unlocked: '让模型按自身默认方式思考后再写总结，适合大多数模型与常规场景。',
+  locked: '在提示词中用 "Ready" 迅速结束隐藏思考，并随请求附带 reasoning_effort: low（低推理强度），把检查过程留给可见的 <archive_plan> 规划单，适合容易在隐藏思考里卡住或触发审查的 Gemini 模型。',
+});
+
+export const INPUT_ESCAPE_HELP = Object.freeze({
+  off: '保持剧情材料原文发送，不增加额外 token 消耗。',
+  light: '在剧情与设定材料的相邻汉字间插入断竖线（¦）打散词组，并附带纯文本去符提醒；保留 XML 标签、英文和数字，额外 token 较少。',
+  heavy: '将剧情与设定材料中的汉字转为 XML 十六进制码点（&#xXXXX;），不留中文明文但保留 XML 标签、英文和数字；绕过能力更强，但会明显增加输入 token。',
+});
+
+export function formatSummaryModeSummary(settings = {}) {
+  const tail = SUMMARY_TAIL_LABELS[settings.tailMode] ?? SUMMARY_TAIL_LABELS['no-prefill'];
+  const native = settings.lockNativeThinking ? SUMMARY_NATIVE_THINKING_LABELS.locked : SUMMARY_NATIVE_THINKING_LABELS.unlocked;
+  const escape = settings.inputEscapeMode && settings.inputEscapeMode !== 'off'
+    ? (SUMMARY_INPUT_ESCAPE_LABELS[settings.inputEscapeMode] ?? '关闭')
+    : '输入转义关闭';
+  return `${tail} · ${native} · ${escape}`;
+}
+
+const renderSummaryModes = (settings) => {
+  const tailMode = SUMMARY_TAIL_MODES.includes(settings.tailMode) ? settings.tailMode : 'no-prefill';
+  const nativeKey = settings.lockNativeThinking ? 'locked' : 'unlocked';
+  const escapeMode = SUMMARY_INPUT_ESCAPE_MODES.includes(settings.inputEscapeMode) ? settings.inputEscapeMode : 'off';
+  return `<section class="sa-mode-section" data-summary-modes aria-label="总结发送模式与防拦截">
+    <article class="sa-mode-card">
+      <div class="sa-mode-head">
+        <h4>发送方式</h4>
+        <p class="sa-hint">决定总结提示词怎么收尾，以及用什么方式让模型交卷；同时作用于普通总结与大总结。</p>
+      </div>
+      <div class="sa-segmented" role="group" aria-label="总结发送方式">
+        ${SUMMARY_TAIL_MODES.map(mode => `<button type="button" data-summary-tail-mode="${mode}" class="${tailMode === mode ? 'selected' : ''}" aria-pressed="${tailMode === mode}">${escapeHtml(SUMMARY_TAIL_LABELS[mode])}</button>`).join('')}
+      </div>
+      <p class="sa-mode-help" data-summary-tail-help>${escapeHtml(TAIL_MODE_HELP[tailMode])}</p>
+    </article>
+    <article class="sa-mode-card">
+      <div class="sa-mode-head">
+        <h4>原生思维链</h4>
+        <p class="sa-hint">控制是否压制模型自带的隐藏思考过程（主要面向 Gemini 等带原生思考的模型）；同时作用于普通总结与大总结。</p>
+      </div>
+      <div class="sa-segmented" role="group" aria-label="总结原生思维链">
+        ${[['unlocked', SUMMARY_NATIVE_THINKING_LABELS.unlocked], ['locked', SUMMARY_NATIVE_THINKING_LABELS.locked]].map(([key, label]) => `<button type="button" data-summary-native-thinking="${key}" class="${nativeKey === key ? 'selected' : ''}" aria-pressed="${nativeKey === key}">${escapeHtml(label)}</button>`).join('')}
+      </div>
+      <p class="sa-mode-help" data-summary-native-help>${escapeHtml(NATIVE_THINKING_HELP[nativeKey])}</p>
+    </article>
+    <article class="sa-mode-card">
+      <div class="sa-mode-head">
+        <h4>输入转义</h4>
+        <p class="sa-hint">仅在发送总结请求时对剧情材料做编码，不改动本地聊天记录与世界书；平时不用开，遇到 PROHIBITED_CONTENT 报错或固定拒答时再按需开启。</p>
+      </div>
+      <div class="sa-segmented" role="group" aria-label="总结输入转义">
+        ${SUMMARY_INPUT_ESCAPE_MODES.map(mode => `<button type="button" data-summary-input-escape="${mode}" class="${escapeMode === mode ? 'selected' : ''}" aria-pressed="${escapeMode === mode}">${escapeHtml(SUMMARY_INPUT_ESCAPE_LABELS[mode])}</button>`).join('')}
+      </div>
+      <p class="sa-mode-help" data-summary-escape-help>${escapeHtml(INPUT_ESCAPE_HELP[escapeMode])}</p>
+    </article>
+  </section>`;
+};
 /**
  * ui/panel.js
  * 设置面板 UI、HTML 构建、事件绑定
@@ -145,7 +216,11 @@ const buildPanelHtml = (settings) => `
               <div class="sa-pair-item"><span class="sa-label">最大 Tokens</span><select class="sa-select" id="sa-max-tokens-mode"><option value="follow" ${settings.maxTokens==='same_as_preset'?'selected':''}>跟随连接</option><option value="override" ${settings.maxTokens!=='same_as_preset'?'selected':''}>指定数值</option></select><input class="sa-input" id="sa-max-tokens" type="number" min="1" aria-label="总结最大 Tokens" value="${settings.maxTokens==='same_as_preset'?32000:settings.maxTokens}" ${settings.maxTokens==='same_as_preset'?'disabled':''}></div>
             </div>
             <div class="sa-row"><label class="sa-enable"><input type="checkbox" id="sa-stream-generation" aria-describedby="sa-stream-generation-hint" ${settings.streamGeneration?'checked':''}>流式生成总结</label></div>
-            <p class="sa-hint" id="sa-stream-generation-hint">接口不支持流式时可关闭。</p>
+            <p class="sa-hint" id="sa-stream-generation-hint">接口不支持流式时可关闭；选择「一次工具调用」时需保持开启。</p>
+            <div class="sa-mode-shortcut">
+              <span class="sa-hint">当前发送模式：<strong data-api-mode-summary>${escapeHtml(formatSummaryModeSummary(settings))}</strong></span>
+              <button type="button" class="sa-btn sa-btn-sm" data-jump-summary-modes>调整发送模式</button>
+            </div>
           </div>
            <div class="sa-settings-pane" data-sub-pane="tags">
             ${renderTagEditor('includeTags','提取标签',settings.includeTags)}
@@ -199,6 +274,8 @@ const buildPanelHtml = (settings) => `
     </div>
     <div class="sa-tab-pane" data-pane="prompts">
       <p class="sa-next-task-note">提示词及连接修改在下次任务生效。只保存 &lt;summary_result&gt; 内的最终正文。</p>
+      ${renderSummaryModes(settings)}
+      <p class="sa-hint sa-mode-sync-note">切换上方模式会自动同步普通总结与大总结的对应头尾条目；高级用户仍可在下方条目列表单独编辑、开关与排序。</p>
       <nav class="sa-prompt-nav" aria-label="提示词分类"><button class="active" data-prompt-page="normal">普通总结</button><button data-prompt-page="mega">大总结</button></nav>
       <div class="sa-prompt-page active" data-prompt-pane="normal">
         <div class="sa-prompt-toolbar"><span class="sa-hint">按顺序发送；点击条目编辑正文与角色。</span><button class="sa-btn" data-prompt-preview="normal">查看实际请求</button><button class="sa-btn" data-prompt-last="normal">上次发送</button></div>

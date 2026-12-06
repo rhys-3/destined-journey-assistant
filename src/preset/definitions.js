@@ -126,6 +126,7 @@ export const IDS = Object.freeze({
   selfCheck: '0f021cf0-c39f-400b-bd93-982caff67f62',
   bodyPool: '6da2d345-4920-452a-bee1-6e1b5af91001',
   actionOptions: 'e8ead062-215f-419a-bfe1-95620672533b',
+  storyOutlineOptions: 'f4b8c3d1-7e29-4a65-9c12-6d3f8a5e1b40',
   antiEmpty: 'fda70f73-997d-480f-83da-1e6e76e8071a',
   outputSummary: 'fae61edb-c404-4640-8371-71fa654f81e6',
   writingEnd: 'a1acb123-3786-41d4-9287-ff3499d7895a',
@@ -147,6 +148,8 @@ export const NSFW_GROUP = 'nsfw-mode';
 
 export const NSFW_EXTRA = 'nsfw-extra';
 
+export const INPUT_OPTIONS_GROUP = 'input-options';
+
 // 1.3.1 及更早的预设使用 adult 命名，读取时归一化到当前板块标识。
 export const LEGACY_BLOCK_ALIASES = Object.freeze({
   'adult-mode': NSFW_GROUP,
@@ -160,6 +163,10 @@ export function normalizeBlockId(id) {
 export const GEMINI_TAIL_MODES = Object.freeze(['prefill', 'no-prefill', 'tool', 'tool-split']);
 
 export const GEMINI_TAIL_LABELS = Object.freeze({ prefill: '预填充', 'no-prefill': '非预填充', tool: '工具一次调用', 'tool-split': '工具两次调用' });
+
+export function isToolTailMode(mode) {
+  return mode === 'tool' || mode === 'tool-split';
+}
 
 // Presets and saved configurations from before the tool-output tails lack these
 // entries; they are treated as disabled options rather than missing dependencies.
@@ -269,6 +276,14 @@ export const GROUPS = Object.freeze({
       [IDS.nsfwGuard, '防发情'],
     ],
   },
+  [INPUT_OPTIONS_GROUP]: {
+    label: '输入选项',
+    section: 'output',
+    options: [
+      [IDS.actionOptions, '行动选项'],
+      [IDS.storyOutlineOptions, '剧情大纲选项'],
+    ],
+  },
   'variable-mode': {
     label: '变量处理模式',
     section: 'system',
@@ -335,7 +350,7 @@ export const BEAUTIFY_IDS = Object.freeze([
   'd963ded2-4d8a-467e-943d-1af5d9458c09',
 ]);
 
-export const AFTER_BODY_IDS = Object.freeze([IDS.outputSummary, IDS.actionOptions, IDS.antiEmpty]);
+export const AFTER_BODY_IDS = Object.freeze([IDS.outputSummary, IDS.antiEmpty]);
 
 export const FIXED_UI_IDS = new Set([IDS.globalPreference, IDS.userAdditional, ...AFTER_BODY_IDS]);
 

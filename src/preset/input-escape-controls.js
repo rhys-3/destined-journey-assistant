@@ -42,7 +42,7 @@ export function createInputEscapeControls(ctx) {
       <div class="card-title">
         <div>
           <h4>Gemini 随请求发送低推理强度（low）</h4>
-          <p>仅在 Gemini 适配时生效，默认开启。随剧情与讨论请求附带 <code>reasoning_effort: low</code>，可配合预设稳定压制原生思考；关闭后改为跟随酒馆当前设置（后台总结不受影响）。</p>
+          <p>仅在 Gemini 适配时生效，默认开启。随剧情与讨论请求附带 <code>reasoning_effort: low</code>，可配合预设稳定压制原生思考；关闭后改为跟随酒馆当前设置（后台总结可在「总结 → 提示词」中单独设置）。</p>
         </div>
         <label class="switch" title="${value.enabled ? '关闭' : '开启'}">
           <input type="checkbox" role="switch" aria-label="Gemini 随请求发送低推理强度" data-action="gemini-low-reasoning" ${value.enabled ? 'checked' : ''} ${disabled}>
@@ -64,7 +64,7 @@ export function createInputEscapeControls(ctx) {
       <div class="card-title">
         <div>
           <h4>Gemini 输入转义</h4>
-          <p>仅在 Gemini 适配时生效，平时不用开；遇到 <code>PROHIBITED_CONTENT</code> 报错或固定道歉这类输入外审拦截时再临时开启，通过后即可关闭。剧情与讨论模式均生效，后台总结不转义，不改动本地聊天记录。</p>
+          <p>仅在 Gemini 适配时生效，平时不用开；遇到 <code>PROHIBITED_CONTENT</code> 报错或固定道歉这类输入外审拦截时再临时开启，通过后即可关闭。剧情与讨论模式均生效，不改动本地聊天记录（后台总结可在「总结 → 提示词」中单独开启轻度／重度转义）。</p>
         </div>
         <label class="switch" title="${value.enabled ? '关闭' : '开启'}">
           <input type="checkbox" role="switch" aria-label="Gemini 输入转义" data-action="input-escape-enabled" ${value.enabled ? 'checked' : ''} ${disabled}>

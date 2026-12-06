@@ -177,6 +177,7 @@ export async function startPresetAssistant() {
     get enqueueScriptConfigSave() { return enqueueScriptConfigSave; },
     get ensureDiscussionAuthorLayout() { return ensureDiscussionAuthorLayout; },
     get ensurePromptMetadata() { return ensurePromptMetadata; },
+    get ensureStreamingForToolOutput() { return ensureStreamingForToolOutput; },
     get escapeHtml() { return escapeHtml; },
     get eventStops() { return eventStops; },
     get findEditorPrompt() { return findEditorPrompt; },
@@ -187,6 +188,8 @@ export async function startPresetAssistant() {
     get getCurrentProfileName() { return getCurrentProfileName; },
     get getGeminiTail() { return getGeminiTail; },
     get geminiTailAvailable() { return geminiTailAvailable; },
+    get notifyToolOutputStreamingEnabled() { return notifyToolOutputStreamingEnabled; },
+    get usesToolOutput() { return usesToolOutput; },
     get getGroupOptions() { return getGroupOptions; },
     get getNumericMode() { return getNumericMode; },
     get getPrompt() { return getPrompt; },
@@ -375,7 +378,20 @@ export async function startPresetAssistant() {
     selectVariableMode,
     renderVariablePanel
   } = createWorldbook(ctx);
-  const { getGroupOptions, getPromptGroupId, applyGroup, detectModelAdapter, getGeminiTail, geminiTailAvailable, applyModelToPreset, selectModelAdapter, setGeminiTail } = createModels(ctx);
+  const {
+    getGroupOptions,
+    getPromptGroupId,
+    applyGroup,
+    detectModelAdapter,
+    getGeminiTail,
+    geminiTailAvailable,
+    usesToolOutput,
+    ensureStreamingForToolOutput,
+    notifyToolOutputStreamingEnabled,
+    applyModelToPreset,
+    selectModelAdapter,
+    setGeminiTail,
+  } = createModels(ctx);
   const {
     countOccurrences,
     hasManagedMacro,
@@ -675,6 +691,7 @@ export async function startPresetAssistant() {
     const gaps = stats.arrivals.map((time, index) => time - (index ? stats.arrivals[index - 1] : 0));
     // stopReason: complete | single (one-call reply left open) | empty (a round added nothing) | limit | error | cancelled.
     console.info(`[${SCRIPT_NAME}] 工具输出`, { used: stats.used, streamed: stats.streamed, rounds: stats.rounds, stopReason: stats.stopReason, calls: stats.calls, chunks: stats.toolChunks, chars: stats.toolChars, plainChars: stats.plainChars, arrivals: stats.arrivals, longestWait: gaps.length ? Math.max(...gaps) : null, ending: stats.delivered.slice(-160) });
+    if (stats?.kind === 'summary') return;
     if (!stats.used) toastr.warning('本轮模型没有通过工具交付正文，已按普通回复显示。频繁出现时，当前渠道可能不支持函数调用，可改用非预填充尾部。', BUTTON_NAME);
     if (stats.stopReason === 'single') {
       toastr.warning('工具一次调用没有交付完整回复，正文可能不完整。可重新生成，或改用工具两次调用。', BUTTON_NAME, { timeOut: 15000 });
@@ -729,6 +746,7 @@ export async function startPresetAssistant() {
   dialogs = createDialogs({ getRoot: () => shadow, open: () => { if (!state.open) openPanel(); } });
   await summary.initialize({
     popup: (...args) => dialogs.popup(...args),
+    alert: (...args) => dialogs.alert(...args),
     chooseFailure: options => dialogs.chooseFailure(options),
     status: (message, kind) => { state.summaryFeedback={message,kind};renderStatus(); },
     getRoot: () => shadow?.querySelector('.destined-root'),

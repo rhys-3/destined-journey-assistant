@@ -53,6 +53,17 @@
   check('世界书上下文不含绑定书', ui.captureWorldContext().names.length === 0 && bookCalls() === quietCalls);
   check('渲染字数要求而不渲染战斗回合', !!q('[data-action="length-mode"]') && !q('[data-action="field-number"][data-field="combatRounds"]') && !!q('[data-action="field-number"][data-field="dialogueRatio"]'));
 
+  // 输入选项：关闭 / 行动选项 / 剧情大纲选项三态互斥。
+  const inputOptionsButtons = () => [...q('[data-placement-block="input-options"] .input-options-list').querySelectorAll('[data-action="group"]')];
+  check('输入选项渲染关闭、行动选项和剧情大纲选项', inputOptionsButtons().length === 3 && q('.input-options-list').dataset.optionCount === '3' && inputOptionsButtons().map(b => b.textContent).join('|') === '关闭|行动选项|剧情大纲选项');
+  check('输入选项默认选中关闭', inputOptionsButtons()[0].classList.contains('selected') && !enabledOf(ui.IDS.actionOptions) && !enabledOf(ui.IDS.storyOutlineOptions));
+  click('[data-placement-block="input-options"] [data-action="group"][data-value="' + ui.IDS.storyOutlineOptions + '"]'); await ui.settle();
+  check('切换剧情大纲选项互斥生效', enabledOf(ui.IDS.storyOutlineOptions) && !enabledOf(ui.IDS.actionOptions) && !inputOptionsButtons()[0].classList.contains('selected'));
+  click('[data-placement-block="input-options"] [data-action="group"][data-value="' + ui.IDS.actionOptions + '"]'); await ui.settle();
+  check('切换行动选项关闭剧情大纲选项', enabledOf(ui.IDS.actionOptions) && !enabledOf(ui.IDS.storyOutlineOptions));
+  click('[data-placement-block="input-options"] [data-action="group"][data-value=""]'); await ui.settle();
+  check('点击关闭可停用全部输入选项', !enabledOf(ui.IDS.actionOptions) && !enabledOf(ui.IDS.storyOutlineOptions) && inputOptionsButtons()[0].classList.contains('selected'));
+
   // 三种模式点击：只改预设条目。
   click('[data-action="variable-mode"][data-value="main"]'); await ui.settle();
   check('点击主接口变量只改预设', ui.variablePresetMode() === 'main' && modeFlags() === 'true,false,false' && bookCalls() === quietCalls);

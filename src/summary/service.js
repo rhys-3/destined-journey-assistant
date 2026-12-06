@@ -73,7 +73,7 @@ export async function migrate() {
   const legacySecrets = legacyData[SECRETS_VAR_KEY];
   const hasLegacyKey = Object.hasOwn(legacySettings ?? {}, 'customApiKey') || Object.hasOwn(legacyData, SECRETS_VAR_KEY);
   const secrets = readGlobalStore()[SECRETS_VAR_KEY] ?? {};
-  if(!raw[MIGRATION_VAR_KEY] || Object.hasOwn(secrets, 'customApiKey') || Object.hasOwn(raw[CONFIG.SETTINGS_VAR_KEY] ?? {}, 'customApiKey') || raw[CONFIG.SETTINGS_VAR_KEY]?.promptVersion !== DEFAULT_SETTINGS.promptVersion || raw[CONFIG.SETTINGS_VAR_KEY]?.behaviorVersion !== DEFAULT_SETTINGS.behaviorVersion) {
+  if(!raw[MIGRATION_VAR_KEY] || Object.hasOwn(secrets, 'customApiKey') || Object.hasOwn(raw[CONFIG.SETTINGS_VAR_KEY] ?? {}, 'customApiKey') || raw[CONFIG.SETTINGS_VAR_KEY]?.promptVersion !== DEFAULT_SETTINGS.promptVersion || raw[CONFIG.SETTINGS_VAR_KEY]?.promptRevision !== DEFAULT_SETTINGS.promptRevision || raw[CONFIG.SETTINGS_VAR_KEY]?.behaviorVersion !== DEFAULT_SETTINGS.behaviorVersion) {
     let oldSettings=old?.data?.[CONFIG.SETTINGS_VAR_KEY];
     if(old) oldSettings=getVariables({type:'script',script_id:old.id})?.[CONFIG.SETTINGS_VAR_KEY]??oldSettings;
     const selected=raw[CONFIG.SETTINGS_VAR_KEY]??(old?{...oldSettings,enabled:old.enabled === true}:DEFAULT_SETTINGS);

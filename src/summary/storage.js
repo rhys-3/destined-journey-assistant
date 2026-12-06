@@ -4,8 +4,14 @@ import { getHost, setRuntimeEnabled, writeVariableKeys } from '../platform/lifec
 import { assertRecordWritable } from '../platform/lifecycle.js';
 import { readStore, patchSummaryStore, readGlobalStore, patchGlobalStore, migrateGlobalSummaryState } from '../platform/store.js';
 import { summarySnapshot } from './settingsSchema.js';
-import { PRESET_PROMPTS as LEGACY_PROMPTS } from './presetDefaults.js';
-import { PREVIOUS_ARCHIVE_PROMPTS, PREVIOUS_COMPACT_PROMPTS, PREVIOUS_V4_PROMPTS, buildArchivePromptBlocks, optionBlocks, PROMPT_VERSION } from './archiveDefaults.js';
+import {
+  SUMMARY_TAIL_MODES,
+  SUMMARY_INPUT_ESCAPE_MODES,
+  deriveSummaryModesFromBlocks,
+  syncBlocksToSummaryModes,
+  PROMPT_REVISION,
+  PROMPT_VERSION,
+} from './archiveDefaults.js';
 import { SECRETS_VAR_KEY } from '../platform/storage-keys.js';
 /**
  * storage.js
@@ -15,38 +21,12 @@ import { SECRETS_VAR_KEY } from '../platform/storage-keys.js';
 
 let _cachedSettings = null;
 
-const matchesDefaultBlocks = (actual, defaults, matchesField = (key, value, expected) => value === expected) => {
-  if (!Array.isArray(actual) || actual.length !== defaults.length) return false;
-  // Persisted snapshots reorder object keys; compare the editable values, not JSON key order.
-  const value = (block, key) => block?.[key] ?? (key === 'role' ? 'system' : key === 'enabled' ? true : '');
-  return actual.every((block, index) => ['id','name','type','enabled','role','content','leadText','xmlTag','choiceGroup'].every(key =>
-    matchesField(key, value(block,key), value(defaults[index],key), defaults[index])));
-};
-
-const matchesOldDefault = (actual, defaults) => matchesDefaultBlocks(actual, defaults, (key, value, expected) =>
-  value === expected || (key === 'content' && String(value).replace(/\n\{\{summary.depth\}\}/g, '') === expected));
-
-const promptLists = [
-  ['promptBlocks', DEFAULT_PROMPT_BLOCKS, false],
-  ['megaPromptBlocks', DEFAULT_MEGA_SUMMARY_PROMPT_BLOCKS, true],
+const LEGACY_PROMPT_FIELDS = [
+  'jailbreakPrompt', 'jailbreakRole', 'summaryRulesPrompt', 'summaryRulesRole',
+  'oldSummaryRole', 'chatMessagesRole', 'summaryInstruction', 'summaryInstructionRole',
+  'resultFormat', 'thinkingTemplate', 'prefillTemplate', 'includeDepthWorldbook',
+  'noTransTag', 'noTransTagValue',
 ];
-
-function migrateV4Blocks(blocks, defaults, previous, mega) {
-  if (matchesDefaultBlocks(blocks, previous)) return structuredClone(defaults);
-  const oldPlanPrefill = '<archive_check>核对完成。</archive_check>\n<summary_result>\n';
-  if (!matchesDefaultBlocks(blocks, previous, (key, value, expected, block) =>
-    value === expected || (key === 'enabled' && block.choiceGroup) ||
-    (key === 'content' && block.id === 'tail_prefill' && value === oldPlanPrefill))) return blocks;
-
-  const selected = group => blocks.filter(block => block.enabled && block.choiceGroup === group);
-  const format = selected('format'), check = selected('check'), tail = selected('tail');
-  if ([format, check, tail].some(items => items.length > 1)) return blocks;
-  return buildArchivePromptBlocks(mega, {
-    resultFormat: format[0]?.id.slice('format_'.length) ?? 'off',
-    thinkingTemplate: check[0]?.id === 'check_destined' ? 'plan' : check[0]?.id === 'check_brief' ? 'brief' : 'off',
-    prefillTemplate: tail[0]?.id === 'tail_prefill' ? (tail[0].content === oldPlanPrefill ? 'plan' : 'result') : 'off',
-  });
-}
 
 const cloneSettings = (settings) => ({
   ...structuredClone(settings),
@@ -74,78 +54,32 @@ const migrateOldSettings = (raw) => {
     if (Array.isArray(raw.excludeTags) && !raw.excludeTags.length) raw.excludeTags = [...DEFAULT_EXCLUDE_TAGS];
     raw.behaviorVersion = DEFAULT_SETTINGS.behaviorVersion;
   }
-  if (Array.isArray(raw.promptBlocks)) return migrateNativeOptions(raw);
-  const blocks = DEFAULT_PROMPT_BLOCKS.map((b) => ({ ...b }));
-  for (const block of blocks) {
-    if (block.id === 'jailbreak' && raw.jailbreakPrompt !== undefined) {
-      block.content = raw.jailbreakPrompt;
-      if (raw.jailbreakRole) block.role = raw.jailbreakRole;
-    }
-    if (block.id === 'summary_rules' && raw.summaryRulesPrompt !== undefined) {
-      block.content = raw.summaryRulesPrompt;
-      if (raw.summaryRulesRole) block.role = raw.summaryRulesRole;
-    }
-    if (block.id === 'old_summary' && raw.oldSummaryRole) {
-      block.role = raw.oldSummaryRole;
-    }
-    if (block.id === 'chat_messages' && raw.chatMessagesRole) {
-      block.role = raw.chatMessagesRole;
-    }
-    if (block.id === 'summary_instruction' && raw.summaryInstruction !== undefined) {
-      block.content = raw.summaryInstruction;
-      if (raw.summaryInstructionRole) block.role = raw.summaryInstructionRole;
-    }
-  }
-  raw.promptBlocks = blocks;
-  if (raw.summaryInstruction !== undefined) raw.promptBlocks.push({ id:'summary_instruction', type:'prompt', name:'附加输出要求', enabled:true, role:raw.summaryInstructionRole || 'user', content:raw.summaryInstruction });
-  delete raw.jailbreakPrompt;
-  delete raw.jailbreakRole;
-  delete raw.summaryRulesPrompt;
-  delete raw.summaryRulesRole;
-  delete raw.oldSummaryRole;
-  delete raw.chatMessagesRole;
-  delete raw.summaryInstruction;
-  delete raw.summaryInstructionRole;
-  return migrateNativeOptions(raw);
-};
+  const hasCurrentPrompts = raw.promptVersion === PROMPT_VERSION
+    && raw.promptRevision === PROMPT_REVISION
+    && Array.isArray(raw.promptBlocks)
+    && Array.isArray(raw.megaPromptBlocks);
 
-function normalizeLegacyBlock(block) {
-  if(block.type===BLOCK_TYPES.PROMPT)return block;
-  let content=block.content;
-  if(block.type===BLOCK_TYPES.BUILTIN_GROUP)content??=['world_before','persona','character','personality','scenario','world_after','examples'].map(name=>'{{summary.'+name+'}}').join('\n\n');
-  if(block.type===BLOCK_TYPES.OLD_SUMMARY)content='<prior_memory>\n{{summary.history}}\n</prior_memory>';
-  if(block.type===BLOCK_TYPES.CHAT_MESSAGES){const tag=block.xmlTag||'source_material';content=(block.leadText||'')+'\n<'+tag+'>\n{{summary.material}}\n</'+tag+'>';}
-  return {...block,type:BLOCK_TYPES.PROMPT,role:block.role||'user',content:content??''};
-}
-
-function migrateNativeOptions(raw) {
-  for (const [key, defaults, mega] of promptLists) {
-    if (!Array.isArray(raw[key])) {
-      raw[key] = structuredClone(defaults);
-      continue;
-    }
-    if (raw.promptVersion === 4) raw[key] = migrateV4Blocks(raw[key], defaults, PREVIOUS_V4_PROMPTS[key], mega);
-    if (raw.promptVersion !== undefined && raw.promptVersion >= 4) continue;
-    const oldDefault = [LEGACY_PROMPTS[key], PREVIOUS_ARCHIVE_PROMPTS[key]].some(previous => matchesOldDefault(raw[key], previous));
-    const compactDefault = matchesOldDefault(raw[key], PREVIOUS_COMPACT_PROMPTS[key]);
-    const options = {
-      mega,
-      resultFormat: oldDefault && raw.resultFormat === 'free' ? 'legacy' : raw.resultFormat ?? (compactDefault || oldDefault ? 'legacy' : 'free'),
-      thinkingTemplate: raw.thinkingTemplate ?? (compactDefault || oldDefault ? 'plan' : 'off'),
-      prefillTemplate: raw.prefillTemplate ?? 'off',
-    };
-    if (oldDefault || compactDefault) raw[key] = buildArchivePromptBlocks(mega, options);
-    else if (!raw[key].some(block => block.choiceGroup)) {
-      const ids = new Set(raw[key].map(block => block.id));
-      const choices = optionBlocks(options).filter(block => block.choiceGroup !== 'adapter');
-      raw[key].push(...choices.map(block => ids.has(block.id) ? { ...block, id: generateBlockId() } : block));
-    }
-    raw[key] = raw[key].map(normalizeLegacyBlock);
+  if (!hasCurrentPrompts) {
+    // Importing a newer preset or assistant always adopts the bundled summary prompts
+    // instead of carrying forward legacy prompt blocks.
+    const tailMode = SUMMARY_TAIL_MODES.includes(raw.tailMode) ? raw.tailMode : DEFAULT_SETTINGS.tailMode;
+    const lockNativeThinking = typeof raw.lockNativeThinking === 'boolean' ? raw.lockNativeThinking : DEFAULT_SETTINGS.lockNativeThinking;
+    raw.tailMode = tailMode;
+    raw.lockNativeThinking = lockNativeThinking;
+    raw.promptBlocks = syncBlocksToSummaryModes(structuredClone(DEFAULT_PROMPT_BLOCKS), { tailMode, lockNativeThinking });
+    raw.megaPromptBlocks = syncBlocksToSummaryModes(structuredClone(DEFAULT_MEGA_SUMMARY_PROMPT_BLOCKS), { tailMode, lockNativeThinking });
+  } else {
+    const derived = deriveSummaryModesFromBlocks(raw.promptBlocks, raw);
+    if (!SUMMARY_TAIL_MODES.includes(raw.tailMode)) raw.tailMode = derived.tailMode;
+    if (typeof raw.lockNativeThinking !== 'boolean') raw.lockNativeThinking = derived.lockNativeThinking;
   }
-  raw.promptVersion=PROMPT_VERSION;
-  for(const key of ['resultFormat','thinkingTemplate','prefillTemplate','includeDepthWorldbook','noTransTag','noTransTagValue'])delete raw[key];
+
+  if (!SUMMARY_INPUT_ESCAPE_MODES.includes(raw.inputEscapeMode)) raw.inputEscapeMode = DEFAULT_SETTINGS.inputEscapeMode;
+  raw.promptVersion = PROMPT_VERSION;
+  raw.promptRevision = PROMPT_REVISION;
+  for (const key of LEGACY_PROMPT_FIELDS) delete raw[key];
   return raw;
-}
+};
 
 const validateBlocks = (blocks, defaultBlocks = DEFAULT_PROMPT_BLOCKS) => {
   if (!Array.isArray(blocks)) return defaultBlocks.map((b) => ({ ...b }));

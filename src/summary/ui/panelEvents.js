@@ -22,7 +22,19 @@ import { getKeyForUrl, getSettings, updateSettings, resetSettings, getMegaSummar
 import { fetchModelList } from '../api.js';
 import { generateDefaultWorldbookName, getActiveWorldbookName, isChatWorldbookBound, bindWorldbookToChat, unbindWorldbookFromChat, migrateWorldbookEntries, getWorldbookEntriesSafe, applySummarizedFloorsVisibility, upsertSummaryEntryByName, deleteSummaryEntry, getAllSummaryEntriesForDisplay, restoreMegaSummaryToSummaries, deactivateMegaSummaryEntry, activateMegaSummaryEntry, getAllMegaSummaryEntriesForDisplay } from '../worldbook.js';
 import { startSummaryProcess, startCustomRangeSummaryProcess, regenerateAndReplaceEntry, executeMegaSummary, regenerateAndReplaceMegaEntry } from '../summary.js';
-import { renderBlocks } from './panel.js';
+import {
+  renderBlocks,
+  TAIL_MODE_HELP,
+  NATIVE_THINKING_HELP,
+  INPUT_ESCAPE_HELP,
+  formatSummaryModeSummary,
+} from './panel.js';
+import {
+  SUMMARY_TAIL_MODES,
+  SUMMARY_INPUT_ESCAPE_MODES,
+  deriveSummaryModesFromBlocks,
+  syncBlocksToSummaryModes,
+} from '../archiveDefaults.js';
 import { renderEntryList, renderMegaEntryList, renderStatusInfo } from './renderer.js';
 import { getHost, runAction, captureContext, checkContext, SillyTavern, setChatMessages } from '../../platform/lifecycle.js';
 import { setSummaryEntryEnabled } from '../worldbook.js';
@@ -41,9 +53,51 @@ const collectBlocksFromPanel = (
   return [...container.querySelectorAll('.sa-block')].map(row=>({...JSON.parse(row.dataset.block),enabled:row.querySelector('[data-block-enable]').checked}));
 };
 
+const readSummaryModesFromPanel = (overlay) => {
+  const activeTail = overlay.querySelector('[data-summary-tail-mode][aria-pressed="true"]')?.dataset.summaryTailMode;
+  const activeNative = overlay.querySelector('[data-summary-native-thinking][aria-pressed="true"]')?.dataset.summaryNativeThinking;
+  const activeEscape = overlay.querySelector('[data-summary-input-escape][aria-pressed="true"]')?.dataset.summaryInputEscape;
+  const fallback = getSettings();
+  return {
+    tailMode: SUMMARY_TAIL_MODES.includes(activeTail) ? activeTail : fallback.tailMode,
+    lockNativeThinking: activeNative ? activeNative === 'locked' : fallback.lockNativeThinking,
+    inputEscapeMode: SUMMARY_INPUT_ESCAPE_MODES.includes(activeEscape) ? activeEscape : fallback.inputEscapeMode,
+  };
+};
+
+const refreshSummaryModeControls = (overlay, modes) => {
+  const tailMode = SUMMARY_TAIL_MODES.includes(modes.tailMode) ? modes.tailMode : 'no-prefill';
+  const nativeKey = modes.lockNativeThinking ? 'locked' : 'unlocked';
+  const escapeMode = SUMMARY_INPUT_ESCAPE_MODES.includes(modes.inputEscapeMode) ? modes.inputEscapeMode : 'off';
+  for (const btn of overlay.querySelectorAll('[data-summary-tail-mode]')) {
+    const active = btn.dataset.summaryTailMode === tailMode;
+    btn.classList.toggle('selected', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  for (const btn of overlay.querySelectorAll('[data-summary-native-thinking]')) {
+    const active = btn.dataset.summaryNativeThinking === nativeKey;
+    btn.classList.toggle('selected', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  for (const btn of overlay.querySelectorAll('[data-summary-input-escape]')) {
+    const active = btn.dataset.summaryInputEscape === escapeMode;
+    btn.classList.toggle('selected', active);
+    btn.setAttribute('aria-pressed', String(active));
+  }
+  const tailHelp = overlay.querySelector('[data-summary-tail-help]');
+  if (tailHelp) tailHelp.textContent = TAIL_MODE_HELP[tailMode] ?? '';
+  const nativeHelp = overlay.querySelector('[data-summary-native-help]');
+  if (nativeHelp) nativeHelp.textContent = NATIVE_THINKING_HELP[nativeKey] ?? '';
+  const escapeHelp = overlay.querySelector('[data-summary-escape-help]');
+  if (escapeHelp) escapeHelp.textContent = INPUT_ESCAPE_HELP[escapeMode] ?? '';
+  const apiSummary = overlay.querySelector('[data-api-mode-summary]');
+  if (apiSummary) apiSummary.textContent = formatSummaryModeSummary({ tailMode, lockNativeThinking: nativeKey === 'locked', inputEscapeMode: escapeMode });
+};
+
 const collectSettingsFromPanel = (overlay) => {
   const val = (id) => overlay.querySelector(`#${id}`)?.value ?? "";
   const checked = (id) => overlay.querySelector(`#${id}`)?.checked ?? false;
+  const modes = readSummaryModesFromPanel(overlay);
   return {
     ...getSettings(),
     batchFloorCount: clampInt(val('sa-batch-count'),1,999),
@@ -66,6 +120,9 @@ const collectSettingsFromPanel = (overlay) => {
       overlay.querySelector('input[name="sa-api-mode"]:checked')?.value ||
       "tavern",
     streamGeneration: checked('sa-stream-generation'),
+    tailMode: modes.tailMode,
+    lockNativeThinking: modes.lockNativeThinking,
+    inputEscapeMode: modes.inputEscapeMode,
     customApiUrl: val("sa-api-url"),
     customApiKey: val("sa-api-key"),
     customApiModel: val('sa-api-model-manual') || val('sa-api-model'),
@@ -159,6 +216,10 @@ const resetBlocks = async (
   if (cfm !== SillyTavern.POPUP_RESULT.AFFIRMATIVE) return;
   const defaults = defaultBlocks.map((b) => ({ ...b }));
   rerenderBlocks(overlay, defaults, containerId);
+  if (containerId === "#sa-blocks-container") {
+    const currentModes = readSummaryModesFromPanel(overlay);
+    refreshSummaryModeControls(overlay, { ...currentModes, ...deriveSummaryModesFromBlocks(defaults, currentModes) });
+  }
   feedback.success("提示词板块已重置");
 };
 
@@ -253,7 +314,25 @@ const bindBlockEventsForContainer = (overlay, containerId, defaultBlocks) => {
       if (current.enabled) for (const block of others) block.enabled = false;
       else enableRequiredChoice(current, others.length ? others : [current]);
     }
+    if (current.choiceGroup === 'plan') {
+      const activeTail = blocks.find(block => block.enabled && block.choiceGroup === 'tail');
+      if (activeTail && (activeTail.id === 'tail_prefill' || activeTail.id === 'tail_prefill_plan')) {
+        const planActive = blocks.some(block => block.enabled && block.choiceGroup === 'plan' && String(block.content ?? '').includes('<archive_plan>'));
+        const desired = blocks.find(block => block.id === (planActive ? 'tail_prefill_plan' : 'tail_prefill'));
+        if (desired) for (const block of blocks) if (block.choiceGroup === 'tail') block.enabled = block === desired;
+      }
+    }
     for(const row of container.querySelectorAll('.sa-block')){const block=blocks.find(item=>item.id===row.dataset.blockId);row.querySelector('[data-block-enable]').checked=block.enabled;row.dataset.block=JSON.stringify(block);row.classList.toggle('sa-block-disabled',!block.enabled);}
+    if (containerId === '#sa-blocks-container') {
+      const prevModes = readSummaryModesFromPanel(overlay);
+      const nextModes = { ...prevModes, ...deriveSummaryModesFromBlocks(blocks, prevModes) };
+      refreshSummaryModeControls(overlay, nextModes);
+      if (nextModes.tailMode === 'tool' && prevModes.tailMode !== 'tool') {
+        overlay._ensureStreamForToolMode?.();
+      }
+    } else if (current.enabled && current.id === 'tail_tool') {
+      overlay._ensureStreamForToolMode?.();
+    }
     overlay.dispatchEvent(new Event('summary-blocks-changed'));
   });
 
@@ -1250,9 +1329,73 @@ const bindPanelEvents = (overlay, initialSettings, reconcileBinding) => {
     try { await updateSettings({ enabled: e.target.checked }); panelToken = captureContext(); feedback.success(e.target.checked?'自动总结已开启':'自动总结已暂停；当前任务可继续完成'); } catch(error) { e.target.checked = getSettings().enabled; getHost().status(error.message, 'error'); }
     scheduleRefreshBatchPreview(overlay, 0);
   });
+  // ---- 友好发送模式与防拦截控件 ----
+  const ensureStreamForToolMode = async () => {
+    const streamToggle = overlay.querySelector('#sa-stream-generation');
+    if (!streamToggle || streamToggle.checked) return false;
+    streamToggle.checked = true;
+    await savePanelSettings();
+    feedback.success('已自动开启流式生成总结');
+    const host = getHost();
+    const message = '总结的「一次工具调用」模式需要开启「流式生成总结」才能稳定接收和还原结果。检测到你当前未开启流式，已自动帮你打开。';
+    if (typeof host?.alert === 'function') {
+      await host.alert(message, '已自动开启流式生成总结', '我知道了');
+    } else if (typeof host?.form === 'function') {
+      await host.form({ title: '已自动开启流式生成总结', message, choices: [['我知道了', true]] });
+    }
+    return true;
+  };
+  overlay._ensureStreamForToolMode = () => {
+    ensureStreamForToolMode().catch(error => {
+      if (error?.name !== 'AbortError') getHost().status(safeErrorDetails(error, [getSettings().customApiKey]), 'error');
+    });
+  };
+  const applySummaryModes = async (patch) => {
+    const prev = readSummaryModesFromPanel(overlay);
+    const next = { ...prev, ...patch };
+    refreshSummaryModeControls(overlay, next);
+    if (patch.tailMode !== undefined || patch.lockNativeThinking !== undefined) {
+      for (const containerId of ['#sa-blocks-container', '#sa-mega-blocks-container']) {
+        const blocks = collectBlocksFromPanel(overlay, containerId);
+        const synced = syncBlocksToSummaryModes(blocks, next);
+        const container = overlay.querySelector(containerId);
+        if (container) container.innerHTML = renderBlocks(synced, containerId.replace('#', ''));
+      }
+    }
+    if (next.tailMode === 'tool' && prev.tailMode !== 'tool') {
+      const enabledStream = await ensureStreamForToolMode();
+      if (enabledStream) return;
+    }
+    autoSave();
+  };
+  overlay.querySelector('[data-summary-modes]')?.addEventListener('click', uiListener(async (event) => {
+    const tailBtn = event.target.closest('[data-summary-tail-mode]');
+    if (tailBtn) {
+      await applySummaryModes({ tailMode: tailBtn.dataset.summaryTailMode });
+      return;
+    }
+    const nativeBtn = event.target.closest('[data-summary-native-thinking]');
+    if (nativeBtn) {
+      await applySummaryModes({ lockNativeThinking: nativeBtn.dataset.summaryNativeThinking === 'locked' });
+      return;
+    }
+    const escapeBtn = event.target.closest('[data-summary-input-escape]');
+    if (escapeBtn) {
+      await applySummaryModes({ inputEscapeMode: escapeBtn.dataset.summaryInputEscape });
+    }
+  }));
+  overlay.querySelector('[data-jump-summary-modes]')?.addEventListener('click', () => {
+    overlay.querySelector('.sa-tab-item[data-tab="prompts"]')?.click();
+    overlay.querySelector('[data-summary-modes]')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  });
+
   // ---- 绑定板块事件 ----
   bindBlockEvents(overlay);
-  bindPromptTools(overlay,initialSettings,{collect:collectSettingsFromPanel,rerender:rerenderBlocks});
+  bindPromptTools(overlay, initialSettings, {
+    collect: collectSettingsFromPanel,
+    rerender: rerenderBlocks,
+    syncModes: modes => refreshSummaryModeControls(overlay, modes),
+  });
   refreshTaskWidget(overlay);
   for(const id of ['sa-temperature','sa-max-tokens'])overlay.querySelector('#'+id+'-mode').addEventListener('change',event=>{overlay.querySelector('#'+id).disabled=event.target.value==='follow';});
   overlay.querySelector('#sa-api-model').addEventListener('change',e=>{overlay.querySelector('#sa-api-model-manual').value=e.target.value;autoSave();});

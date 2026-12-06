@@ -1,5 +1,8 @@
 // Dependencies use live accessors so asynchronous operations share the current state.
-import { NSFW_GROUP, normalizeBlockId, GEMINI_TAIL_MODES, GEMINI_TAIL_LABELS, OPTIONAL_MODEL_PROMPT_IDS, geminiTailMode } from './definitions.js';
+import { NSFW_GROUP, INPUT_OPTIONS_GROUP, normalizeBlockId, GEMINI_TAIL_MODES, GEMINI_TAIL_LABELS, OPTIONAL_MODEL_PROMPT_IDS, geminiTailMode, isToolTailMode } from './definitions.js';
+
+const TOOL_STREAM_ALERT_TITLE = '已自动开启流式输出';
+const TOOL_STREAM_ALERT_MESSAGE = '工具调用模式需要开启「流式输出」才能稳定传输和还原回复。检测到你当前处于非流式状态，已自动帮你打开流式输出。';
 
 export function createModels(ctx) {
   function getGroupOptions(groupId, preset = ctx.state.preset) {
@@ -18,6 +21,7 @@ export function createModels(ctx) {
       // Early NSFW-section presets shipped these built-in modes with an empty group and an adult block id.
       const block=normalizeBlockId(meta.block);
       if(!meta.group&&block===NSFW_GROUP&&ctx.ID_TO_GROUP.get(prompt.id)===NSFW_GROUP)return NSFW_GROUP;
+      if(!meta.group&&block===INPUT_OPTIONS_GROUP&&ctx.ID_TO_GROUP.get(prompt.id)===INPUT_OPTIONS_GROUP)return INPUT_OPTIONS_GROUP;
       return meta.group||null;
     }
     if(meta?.version===2&&!ctx.authorDependency(prompt))return ctx.authorLayout(preset).blocks.find(b=>b.id===meta.block)?.kind==='single'?meta.block:null;
@@ -41,8 +45,9 @@ export function createModels(ctx) {
     });
     for (const button of ctx.shadow.querySelectorAll('[data-action="group"]')) {
       if (button.dataset.group === groupId) {
-        button.classList.toggle('selected', button.dataset.value === selectedId);
-
+        const active = button.dataset.value === selectedId;
+        button.classList.toggle('selected', active);
+        button.setAttribute('aria-pressed', String(active));
       }
     }
     task.catch(ctx.showErrorToast);
@@ -87,35 +92,86 @@ export function createModels(ctx) {
     }
   }
 
+  function usesToolOutput(preset = ctx.state.preset, registry = ctx.MODEL_ADAPTERS) {
+    const adapterName = detectModelAdapter(preset, registry);
+    if (!adapterName) return false;
+    if (adapterName === 'Gemini') return isToolTailMode(getGeminiTail(preset));
+    return isToolTailMode(registry[adapterName]?.tailMode);
+  }
+
+  function ensureStreamingForToolOutput(preset, registry = ctx.MODEL_ADAPTERS, fallbackStream = undefined) {
+    if (!preset?.settings || !usesToolOutput(preset, registry)) return false;
+    const currentStream = Object.hasOwn(preset.settings, 'should_stream')
+      ? preset.settings.should_stream
+      : fallbackStream;
+    if (currentStream === true) return false;
+    preset.settings.should_stream = true;
+    return true;
+  }
+
+  function notifyToolOutputStreamingEnabled() {
+    if (ctx.destroyed) return;
+    ctx.dialogs?.alert(TOOL_STREAM_ALERT_MESSAGE, TOOL_STREAM_ALERT_TITLE);
+  }
+
   async function selectModelAdapter(adapterName) {
     if (!ctx.MODEL_ADAPTERS[adapterName]) return;
-    return ctx.runWorkspaceOperation('切换模型', async current => {
-      const config = ctx.clone(ctx.state.config);
-      const tail = getGeminiTail();
-      if (tail) config.model_tail_modes.Gemini = tail;
-      await ctx.withLinkedConnection(config, adapterName, current, async () => {
+    let streamingEnabled = false;
+    try {
+      await ctx.runWorkspaceOperation('切换模型', async current => {
+        const config = ctx.clone(ctx.state.config);
+        const tail = getGeminiTail();
+        if (tail) config.model_tail_modes.Gemini = tail;
+        await ctx.withLinkedConnection(config, adapterName, current, async () => {
+          const preset = ctx.clone(getPreset('in_use'));
+          applyModelToPreset(preset, adapterName);
+          const enabled = ensureStreamingForToolOutput(preset);
+          await ctx.writeWorkspace(preset, config, current);
+          streamingEnabled = enabled;
+        });
+      });
+      if (streamingEnabled) notifyToolOutputStreamingEnabled();
+    } catch (error) {
+      ctx.showErrorToast(error);
+    }
+  }
+
+  async function setGeminiTail(mode) {
+    let streamingEnabled = false;
+    try {
+      await ctx.runWorkspaceOperation('Gemini 尾部模式', async current => {
+        ctx.assertData(GEMINI_TAIL_MODES.includes(mode), '尾部模式无效');
+        ctx.assertData(detectModelAdapter() === 'Gemini', '请先切换到 Gemini 适配');
         const preset = ctx.clone(getPreset('in_use'));
-        applyModelToPreset(preset, adapterName);
+        ctx.assertData(geminiTailAvailable(mode, preset), '当前预设没有「' + GEMINI_TAIL_LABELS[mode] + '」尾部条目，请更新预设。');
+        ctx.BUILTIN_MODEL_ADAPTERS.Gemini.tails.forEach((id, index) => {
+          const prompt = ctx.getPrompt(preset, id);
+          if (prompt) prompt.enabled = GEMINI_TAIL_MODES[index] === mode;
+        });
+        const enabled = ensureStreamingForToolOutput(preset);
+        const config = ctx.clone(ctx.state.config);
+        config.model_tail_modes.Gemini = mode;
         await ctx.writeWorkspace(preset, config, current);
+        streamingEnabled = enabled;
       });
-    }).catch(ctx.showErrorToast);
+      if (streamingEnabled) notifyToolOutputStreamingEnabled();
+    } catch (error) {
+      ctx.showErrorToast(error);
+    }
   }
 
-  function setGeminiTail(mode) {
-    return ctx.runWorkspaceOperation('Gemini 尾部模式', async current => {
-      ctx.assertData(GEMINI_TAIL_MODES.includes(mode), '尾部模式无效');
-      ctx.assertData(detectModelAdapter() === 'Gemini', '请先切换到 Gemini 适配');
-      const preset = ctx.clone(getPreset('in_use'));
-      ctx.assertData(geminiTailAvailable(mode, preset), '当前预设没有「' + GEMINI_TAIL_LABELS[mode] + '」尾部条目，请更新预设。');
-      ctx.BUILTIN_MODEL_ADAPTERS.Gemini.tails.forEach((id, index) => {
-        const prompt = ctx.getPrompt(preset, id);
-        if (prompt) prompt.enabled = GEMINI_TAIL_MODES[index] === mode;
-      });
-      const config = ctx.clone(ctx.state.config);
-      config.model_tail_modes.Gemini = mode;
-      await ctx.writeWorkspace(preset, config, current);
-    }).catch(ctx.showErrorToast);
-  }
-
-  return { getGroupOptions, getPromptGroupId, applyGroup, detectModelAdapter, getGeminiTail, geminiTailAvailable, applyModelToPreset, selectModelAdapter, setGeminiTail };
+  return {
+    getGroupOptions,
+    getPromptGroupId,
+    applyGroup,
+    detectModelAdapter,
+    getGeminiTail,
+    geminiTailAvailable,
+    usesToolOutput,
+    ensureStreamingForToolOutput,
+    notifyToolOutputStreamingEnabled,
+    applyModelToPreset,
+    selectModelAdapter,
+    setGeminiTail,
+  };
 }

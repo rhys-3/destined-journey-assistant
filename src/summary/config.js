@@ -1,4 +1,4 @@
-import { ARCHIVE_PROMPTS as PRESET_PROMPTS, PROMPT_VERSION } from './archiveDefaults.js';
+import { ARCHIVE_PROMPTS as PRESET_PROMPTS, PROMPT_REVISION, PROMPT_VERSION } from './archiveDefaults.js';
 import { FLAVOR } from '../flavor.js';
 import { CHAT_WB_VAR_KEY, MEGA_SUMMARY_VAR_KEY, SETTINGS_VAR_KEY } from '../platform/storage-keys.js';
 
@@ -63,6 +63,9 @@ const DEFAULT_SETTINGS = {
   enabled: false,
   apiMode: "tavern",
   streamGeneration: true,
+  tailMode: 'no-prefill',
+  lockNativeThinking: false,
+  inputEscapeMode: 'off',
   customApiUrl: "",
   customApiKey: "",
   customApiModel: "",
@@ -83,6 +86,7 @@ const DEFAULT_SETTINGS = {
   megaBatchCount: 10,
   customMacros: [],
   promptVersion: PROMPT_VERSION,
+  promptRevision: PROMPT_REVISION,
   includeOldSummary: true,
   autoTriggerConfirm: false,
   autoHideSummarizedFloors: true,

@@ -1,7 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { IDS, USER_ADDITIONAL_DEFAULT } from '../src/preset/definitions.js';
-import { legacySettingItems, normalizeCustomSettingValues, serializeSettingItems, validateSettingItems, readSettingTemplate, migrateCustomSettingPrompts, SETTINGS_AUTHORITY } from '../src/preset/setting-items.js';
+import {
+  legacySettingItems,
+  normalizeCustomSettingValues,
+  serializeSettingItems,
+  validateSettingItems,
+  readSettingTemplate,
+  migrateCustomSettingPrompts,
+  SETTINGS_AUTHORITY,
+  CUSTOM_SETTINGS_EXPORT_FORMAT,
+  CUSTOM_SETTINGS_EXPORT_VERSION,
+  serializeCustomSettingsBackup,
+  parseCustomSettingsImport,
+  mergeSettingItems,
+  formatCustomSettingsImportSummary,
+} from '../src/preset/setting-items.js';
 import { createPlacement } from '../src/preset/placement.js';
 import * as definitions from '../src/preset/definitions.js';
 import { createManaged } from '../src/preset/managed.js';
@@ -149,4 +163,94 @@ test('default layout migration moves both settings without mutating its input or
   const custom = placement.validateAuthorLayout(old).blocks.find(block => block.id === 'preference');
   assert.equal(custom.page, 'tools');
   assert.equal(custom.label, '自己的分区');
+  const legacyNoInputOptions = placement.defaultAuthorLayout();
+  legacyNoInputOptions.blocks = legacyNoInputOptions.blocks.filter(block => block.id !== 'input-options');
+  const withInputOptions = placement.validateAuthorLayout(legacyNoInputOptions);
+  const inputOptionsBlock = withInputOptions.blocks.find(block => block.id === 'input-options');
+  assert.equal(inputOptionsBlock.page, 'daily');
+  assert.equal(inputOptionsBlock.kind, 'single');
+  assert.equal(inputOptionsBlock.allowNone, true);
+  assert.equal(inputOptionsBlock.label, '输入选项');
+});
+
+test('custom settings backup serialization and import support both dedicated backups and old preset JSON files', () => {
+  let seq = 0;
+  const nextId = () => `imp-${++seq}`;
+  const backup = serializeCustomSettingsBackup(
+    [
+      { id: 'g1', text: '世界保持低魔写实。', enabled: true },
+      { id: 'g2', text: '  \n ', enabled: true },
+      { id: 'g3', text: '暂不启用这条。', enabled: false },
+    ],
+    [{ id: 'a1', text: '避免油腻描写。', enabled: true }],
+  );
+  assert.equal(backup.format, CUSTOM_SETTINGS_EXPORT_FORMAT);
+  assert.equal(backup.version, CUSTOM_SETTINGS_EXPORT_VERSION);
+  assert.deepEqual(backup.global_settings, [
+    { text: '世界保持低魔写实。', enabled: true },
+    { text: '暂不启用这条。', enabled: false },
+  ]);
+  assert.deepEqual(backup.user_additional_settings, [{ text: '避免油腻描写。', enabled: true }]);
+  assert(!Object.hasOwn(backup.global_settings[0], 'id'));
+
+  const parsedBackup = parseCustomSettingsImport(backup, nextId);
+  assert.equal(parsedBackup.source, 'backup');
+  assert.equal(parsedBackup.global_settings.length, 2);
+  assert.equal(parsedBackup.global_settings[1].enabled, false);
+  assert.equal(parsedBackup.user_additional_settings[0].text, '避免油腻描写。');
+
+  // Old preset JSON with assistant script managed_values
+  const oldPresetWithScript = {
+    prompts: [],
+    extensions: {
+      tavern_helper: {
+        scripts: [{
+          id: '3a01f9c2-f6e8-4754-ad75-347741051662',
+          data: {
+            managed_values: {
+              global_settings: [{ id: 'old-g1', text: '旧预设全局设定', enabled: true }],
+              user_additional_settings: [{ id: 'old-a1', text: '旧预设用户附加', enabled: false }],
+            },
+          },
+        }],
+      },
+    },
+  };
+  const parsedPreset = parseCustomSettingsImport(oldPresetWithScript, nextId);
+  assert.equal(parsedPreset.source, 'preset');
+  assert.equal(parsedPreset.global_settings[0].text, '旧预设全局设定');
+  assert.equal(parsedPreset.user_additional_settings[0].text, '旧预设用户附加');
+  assert.equal(parsedPreset.user_additional_settings[0].enabled, false);
+
+  // Older preset JSON where custom settings live only inside prompt content (using SillyTavern `identifier`)
+  const oldPresetWithPrompts = {
+    prompts: [
+      { identifier: IDS.globalPreference, content: '{{#setvar VOID2}}\n<VOID_likes>\n- 写在旧条目里的偏好一\n- 写在旧条目里的偏好二\n</VOID_likes>{{/setvar}}' },
+      { identifier: IDS.userAdditional, content: '{{#setvar 用户设定}}\n- 旧条目用户要求\n{{/setvar}}{{trim}}' },
+    ],
+  };
+  const parsedPromptsOnly = parseCustomSettingsImport(oldPresetWithPrompts, nextId);
+  assert.equal(parsedPromptsOnly.source, 'preset');
+  assert.deepEqual(parsedPromptsOnly.global_settings.map(item => item.text), ['写在旧条目里的偏好一', '写在旧条目里的偏好二']);
+  assert.deepEqual(parsedPromptsOnly.user_additional_settings.map(item => item.text), ['旧条目用户要求']);
+
+  // Merge deduplicates identical trimmed entries and appends new ones with fresh IDs
+  const merged = mergeSettingItems(
+    [{ id: 'e1', text: '世界保持低魔写实。', enabled: true }],
+    parsedBackup.global_settings,
+    nextId,
+  );
+  assert.equal(merged.added, 1);
+  assert.equal(merged.items.length, 2);
+  assert.equal(merged.items[1].text, '暂不启用这条。');
+  assert.equal(merged.items[1].enabled, false);
+
+  const summary = formatCustomSettingsImportSummary(parsedPreset);
+  assert(summary.includes('旧版预设 JSON 文件'));
+  assert(summary.includes('全局设定：1 条'));
+  assert(summary.includes('[停用] 旧预设用户附加'));
+
+  assert.throws(() => parseCustomSettingsImport({ format: CUSTOM_SETTINGS_EXPORT_FORMAT, version: 99 }, nextId), /不支持/);
+  assert.throws(() => parseCustomSettingsImport({ format: CUSTOM_SETTINGS_EXPORT_FORMAT, version: 1, global_settings: [{ text: '</VOID_likes>', enabled: true }] }, nextId), /截断/);
+  assert.throws(() => parseCustomSettingsImport({ foo: 'bar' }, nextId), /未能从该文件中识别/);
 });

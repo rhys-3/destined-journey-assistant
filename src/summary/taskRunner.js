@@ -41,7 +41,7 @@ function failure(error, stage, settings) {
       break;
     default:
       errorKind = 'request';
-      message = summaryRequestMessage(error, settings.streamGeneration);
+      message = summaryRequestMessage(error, settings.streamGeneration, settings.tailMode);
   }
   return { phase: 'pending', errorKind, message, details };
 }

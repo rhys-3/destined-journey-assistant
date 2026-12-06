@@ -22,7 +22,7 @@ const script=fs.readFileSync('src/preset/assistant.js','utf8');
 const marker='  try {\n    const version = await getTavernHelperVersion();';
 assert(script.includes(marker));
 let injected=script.slice(0,script.indexOf(marker))+`
-  window.ui = { summary, captureCombined: captureConfiguration, captureConfiguration: capturePresetConfiguration, validateSnapshot: validatePresetSnapshot, validateLibrary, loadScriptConfig, emptyLibrary, rebuildModelRegistry, configLibrary, modelRegistry, getGeminiTail, geminiTailAvailable, setGeminiTail, detectModelAdapter, flushPendingSaves, addCustomModel, renameCustomModel, deleteCustomModel, setCustomTail, saveNamedConfiguration, renameConfiguration, deleteConfiguration, applyConfiguration, validateCombined: validateSnapshot, resetConfigurationLibrary, enqueueScriptConfigSave, reloadScriptConfig(){state.config=loadScriptConfig();savedScriptConfig=clone(state.config);rebuildModelRegistry();}, resolveBoundProfile, configurationIsDirty, runWorkspaceOperation, writeWorkspace, state, IDS, GROUPS, MODEL_ADAPTERS, PROTECTED_IDS, worldLink, worldWrites, variablePresetMode, scanWorldbookMode, scheduleWorldbookScan, selectVariableMode, render, renderActiveContent, openPanel, closePanel, applyGroup, selectModelAdapter, setNumericField, setLengthMode, setLengthValue, setLanguageField, readLanguageField, managedMacroValues, setNarrationPerson, setGlobalPreference, setUserAdditionalSetting, togglePrompt, updateEntryPoint, reconcilePreset, expandManagedMacros, openStyleEditor, saveStyleEditor, deleteUserStyle, getGroupOptions, readUserAdditionalSetting, openPromptEditor, savePromptEditor, closePromptEditor, setEditorField, get shadow(){return shadow;}, async settle(){await new Promise(r=>setTimeout(r,400));await saveChain;} };
+  window.ui = { summary, captureCombined: captureConfiguration, captureConfiguration: capturePresetConfiguration, validateSnapshot: validatePresetSnapshot, validateLibrary, loadScriptConfig, emptyLibrary, rebuildModelRegistry, configLibrary, modelRegistry, getGeminiTail, geminiTailAvailable, setGeminiTail, setStreaming, detectModelAdapter, flushPendingSaves, addCustomModel, renameCustomModel, deleteCustomModel, setCustomTail, saveNamedConfiguration, renameConfiguration, deleteConfiguration, applyConfiguration, validateCombined: validateSnapshot, resetConfigurationLibrary, enqueueScriptConfigSave, reloadScriptConfig(){state.config=loadScriptConfig();savedScriptConfig=clone(state.config);rebuildModelRegistry();}, resolveBoundProfile, configurationIsDirty, runWorkspaceOperation, writeWorkspace, state, IDS, GROUPS, MODEL_ADAPTERS, PROTECTED_IDS, worldLink, worldWrites, variablePresetMode, scanWorldbookMode, scheduleWorldbookScan, selectVariableMode, render, renderActiveContent, openPanel, closePanel, applyGroup, selectModelAdapter, setNumericField, setLengthMode, setLengthValue, setLanguageField, readLanguageField, managedMacroValues, setNarrationPerson, setGlobalPreference, setUserAdditionalSetting, togglePrompt, updateEntryPoint, reconcilePreset, expandManagedMacros, openStyleEditor, saveStyleEditor, deleteUserStyle, getGroupOptions, readUserAdditionalSetting, openPromptEditor, savePromptEditor, closePromptEditor, setEditorField, get shadow(){return shadow;}, async settle(){await new Promise(r=>setTimeout(r,400));await saveChain;} };
   Object.assign(window.ui, {defaultAuthorLayout,validateAuthorLayout,authorLayout,placementEntry,placementMembers,placementSnapshot,setPlacementField,editEntryAction,getPromptGroupId});
   window.uiTaskState = await import('../summary/taskState.js');
 `+script.slice(script.indexOf(marker))+'\nstartPresetAssistant().then(() => { window.ui.openPanel(); window.testReady=true; });';
@@ -97,6 +97,70 @@ ui.state.editorUnlocked=true;ui.openStyleEditor('','main-style');q('[data-action
 const styleDeletion=ui.deleteUserStyle(created.id);check('自建文风删除使用前端确认',!!q('.dj-dialog'));click('.dj-dialog-actions button:first-child');await styleDeletion;await ui.settle();ui.state.editorUnlocked=false;check('自建文风删除',!data.prompts.some(p=>p.id===created.id));
 click('[data-tab="tools"]');check('模型卡片完整',ui.shadow.querySelectorAll('[data-action="model"]').length===3);
 for(const model of Object.keys(ui.MODEL_ADAPTERS)){await ui.selectModelAdapter(model);await ui.settle();check(model+' 互斥切换',Object.entries(ui.MODEL_ADAPTERS).every(([name,a])=>a.ids.every(id=>data.prompts.find(p=>p.id===id).enabled===(name===model))));}
+const toolStreamFixture={data:structuredClone(data),stored:structuredClone(stored),vars:structuredClone(vars),unlocked:ui.state.editorUnlocked};
+try{
+  const toolPrompts=[
+    {id:'22349298-676f-4e54-b9d5-1804242dd414',name:'🔌 Gemini工具一次调用',enabled:false,role:'system',position:{type:'relative'},content:'<|命定_工具输出|>\\nTool once'},
+    {id:'9439d30d-d279-4fdc-be8e-d81ef68bb31b',name:'🔌 Gemini工具两次调用',enabled:false,role:'system',position:{type:'relative'},content:'<|命定_工具输出|>\\nTool split'},
+  ];
+  for(const target of [data,stored]){
+    const anchor=target.prompts.findIndex(p=>p.id==='8f1a8391-1cb6-46fc-bc47-11bcb0fc256f');
+    target.prompts.splice(anchor+1,0,...structuredClone(toolPrompts));
+    target.settings.should_stream=false;
+  }
+  ui.reconcilePreset('tool stream fixture');
+  await ui.selectModelAdapter('Gemini');await ui.settle();
+  ui.renderActiveContent();
+  check('Gemini 尾部说明已明确流式要求',q('.content').textContent.includes('工具调用需开启流式输出（切换时若未开启会自动打开）'));
+  check('流式初始关闭',data.settings.should_stream===false&&q('[data-key="streaming"]').checked===false);
+  click('[data-action="gemini-tail"][data-value="tool"]');await ui.settle();
+  check('非流切换工具一次调用自动打开流式并弹窗提示',data.settings.should_stream===true&&stored.settings.should_stream===true&&q('[data-key="streaming"]').checked===true&&q('.dj-dialog h3')?.textContent==='已自动开启流式输出'&&q('.dj-dialog-actions button')?.textContent==='我知道了');
+  click('.dj-dialog-actions button');
+  check('弹窗点击我知道了关闭',!q('.dj-dialog'));
+  click('[data-action="gemini-tail"][data-value="tool-split"]');await ui.settle();
+  check('流式已开时切换工具两次调用保持静默',data.settings.should_stream===true&&!q('.dj-dialog'));
+  await ui.selectModelAdapter('Claude');await ui.settle();
+  click('[data-key="streaming"]');await ui.settle();
+  check('切到 Claude 后手动关闭流式生效',data.settings.should_stream===false&&q('[data-key="streaming"]').checked===false);
+  click('[data-action="model"][data-model="Gemini"]');await ui.settle();
+  check('切回记住工具尾部的 Gemini 自动打开流式并弹窗',data.settings.should_stream===true&&q('.dj-dialog h3')?.textContent==='已自动开启流式输出');
+  q('.dj-dialog-backdrop').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  check('Escape 关闭自动开启流式弹窗',!q('.dj-dialog'));
+  await ui.setGeminiTail('no-prefill');ui.setStreaming(false);await ui.settle();
+  window.failWrite='in_use';await ui.setGeminiTail('tool');await ui.settle();
+  check('工具尾部保存失败回滚且不弹窗',data.settings.should_stream===false&&!q('.dj-dialog'));
+  // Active vs inactive custom model tail switch
+  ui.state.editorUnlocked=true;
+  const customId=await ui.addCustomModel('工具测试模型','no-prefill');
+  await ui.setCustomTail(customId,'tool');await ui.settle();
+  check('未激活的自定义模型改为工具尾部不改动流式也不弹窗',data.settings.should_stream===false&&!q('.dj-dialog'));
+  await ui.selectModelAdapter(customId);await ui.settle();
+  check('切到工具尾部自定义模型自动打开流式并弹窗',data.settings.should_stream===true&&q('.dj-dialog h3')?.textContent==='已自动开启流式输出');
+  click('.dj-dialog-actions button');
+  await ui.setCustomTail(customId,'no-prefill');ui.setStreaming(false);await ui.settle();
+  await ui.setCustomTail(customId,'tool-split');await ui.settle();
+  check('已激活的自定义模型改为工具尾部自动打开流式并弹窗',data.settings.should_stream===true&&q('.dj-dialog h3')?.textContent==='已自动开启流式输出');
+  click('.dj-dialog-actions button');
+  // Named configuration vs recovery point
+  ui.setStreaming(false);await ui.settle();
+  const cfgId=await ui.saveNamedConfiguration('非流工具配置','',{preset:true,summary:false});
+  await ui.selectModelAdapter('Claude');await ui.settle();
+  const claudeOnlyId=await ui.saveNamedConfiguration('纯Claude','',{preset:true,summary:false});
+  await ui.applyConfiguration(cfgId);await ui.settle();
+  check('应用含工具调用的非流命名配置自动打开流式并弹窗',data.settings.should_stream===true&&q('.dj-dialog h3')?.textContent==='已自动开启流式输出');
+  click('.dj-dialog-actions button');
+  // Recovery point restores verbatim without mutating should_stream or alerting
+  ui.setStreaming(false);await ui.settle();
+  await ui.applyConfiguration(claudeOnlyId);await ui.settle();
+  check('切换到纯Claude前恢复点保留非流工具状态',ui.configLibrary().recovery.snapshot.preset.settings.should_stream===false);
+  await ui.applyConfiguration('__recovery__');await ui.settle();
+  check('恢复点原样恢复非流状态且不弹窗',data.settings.should_stream===false&&!q('.dj-dialog'));
+}finally{
+  if(q('.dj-dialog')) q('.dj-dialog-actions button')?.click();
+  data=toolStreamFixture.data;stored=toolStreamFixture.stored;vars=toolStreamFixture.vars;
+  ui.state.editorUnlocked=toolStreamFixture.unlocked;
+  ui.reloadScriptConfig();ui.reconcilePreset('tool stream fixture restored');ui.renderActiveContent();
+}
 ui.state.config.entry_points={floating_orb:true,input_button:false,wand_menu:false};ui.updateEntryPoint('floating_orb',false);check('至少保留一个入口',ui.state.config.entry_points.floating_orb===true);
 ui.state.config.connection_link.enabled=true;ui.state.profiles=[];ui.renderActiveContent();check('连接配置丢失仍可关闭联动',!q('[data-key="connection-link"]').disabled);
 click('[data-tab="advanced"]');const total=ui.shadow.querySelectorAll('.advanced-item').length;check('全部条目数量不丢失',total===data.prompts.length);

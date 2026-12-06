@@ -10,10 +10,16 @@ import {
   continuationBody,
   TOOL_OUTPUT_MARKER,
   TOOL_OUTPUT_NAME,
+  SUMMARY_TOOL_OUTPUT_MARKER,
+  SUMMARY_LOW_REASONING_MARKER,
+  SUMMARY_TOOL_OUTPUT_NAME,
+  SUMMARY_DOCUMENT_END,
   createArgumentReader,
   installToolOutputTransport,
+  prepareSummaryLowReasoning,
   prepareToolOutputRequest,
 } from '../src/preset/tool-output.js';
+import { applyGeminiRequestTransforms } from '../src/preset/input-escape.js';
 
 const DOC = '<recorder_output>\n<recorder_body>\n第一行 "引号" \\反斜杠 😀 结尾\n</recorder_body>\n</recorder_output>';
 const GENERATE = '/api/backends/chat-completions/generate';
@@ -459,4 +465,125 @@ test('stacked transports add the tool once and restore once', async () => {
   // The outer wrapper consumes the marker, so the inner one stays out of the way.
   assert.equal(outerResults.length, 1);
   assert.equal(results.length, 0);
+});
+
+test('summary low-reasoning marker sets reasoning_effort=low without tool injection and survives input-escape transform', async () => {
+  const marked = [
+    { role: 'system', content: `${SUMMARY_LOW_REASONING_MARKER}\n你是剧情档案员` },
+    { role: 'user', content: '<source_material>第 0 楼内容</source_material>' },
+  ];
+  const prep = prepareSummaryLowReasoning({ messages: marked, reasoning_effort: 'auto' });
+  assert.equal(prep.lowReasoning, true);
+  assert.equal(prep.body.reasoning_effort, 'low');
+  assert.equal(prep.body.messages[0].content, '你是剧情档案员');
+  assert.ok(!JSON.stringify(prep.body).includes(SUMMARY_LOW_REASONING_MARKER));
+
+  const sent = [];
+  const results = [];
+  const host = {
+    fetch: async (_input, init) => {
+      sent.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ choices: [{ index: 0, message: { role: 'assistant', content: '<summary_result>完成</summary_result>' } }] }), {
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  };
+  installToolOutputTransport({
+    host,
+    onResult: stats => results.push(stats),
+    transformRequest: body => applyGeminiRequestTransforms(body, { escapeSettings: { enabled: true, mode: 'light' }, lowReasoning: false }),
+  });
+  const response = await host.fetch(GENERATE, { method: 'POST', body: JSON.stringify({ messages: marked, reasoning_effort: 'high', stream: false }) });
+  const json = await response.json();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].reasoning_effort, 'low');
+  assert.equal(sent[0].tools, undefined);
+  assert.ok(!JSON.stringify(sent[0]).includes(SUMMARY_LOW_REASONING_MARKER));
+  assert.equal(json.choices[0].message.content, '<summary_result>完成</summary_result>');
+  assert.equal(results.length, 0);
+});
+
+test('summary single-tool-call marker injects submit_summary_output, adapts Ready description, and restores OpenAI and Google replies', async () => {
+  const summaryDoc = '<archive_plan>\nStep 1: OK\n</archive_plan>\n<summary_result>\n---\n日期未明 | 地点未明:\n  清晨\n  事件已归档。\n</summary_result>';
+  const unlockedMessages = [
+    { role: 'system', content: '你是剧情档案员' },
+    { role: 'user', content: `${SUMMARY_TOOL_OUTPUT_MARKER}\nDeliver archive via submit_summary_output.` },
+  ];
+  const unlockedPrep = prepareToolOutputRequest({ messages: unlockedMessages, reasoning_effort: 'high' });
+  assert.equal(unlockedPrep.active, true);
+  assert.equal(unlockedPrep.kind, 'summary');
+  assert.equal(unlockedPrep.toolName, SUMMARY_TOOL_OUTPUT_NAME);
+  assert.equal(unlockedPrep.documentEnd, SUMMARY_DOCUMENT_END);
+  assert.equal(unlockedPrep.body.reasoning_effort, 'high');
+  assert.equal(unlockedPrep.body.tools.at(-1).function.name, SUMMARY_TOOL_OUTPUT_NAME);
+  assert.ok(!unlockedPrep.body.tools.at(-1).function.description.includes('"Ready"'));
+  assert.ok(!JSON.stringify(unlockedPrep.body).includes(SUMMARY_TOOL_OUTPUT_MARKER));
+
+  const lockedMessages = [
+    { role: 'system', content: `${SUMMARY_LOW_REASONING_MARKER}\n<role_adapter>` },
+    { role: 'user', content: `${SUMMARY_TOOL_OUTPUT_MARKER}\nDeliver archive via submit_summary_output.` },
+  ];
+  const lockedPrep = prepareToolOutputRequest({ messages: lockedMessages, reasoning_effort: 'auto' });
+  assert.equal(lockedPrep.active, true);
+  assert.equal(lockedPrep.lowReasoning, true);
+  assert.equal(lockedPrep.body.reasoning_effort, 'low');
+  assert.ok(lockedPrep.body.tools.at(-1).function.description.includes('"Ready"'));
+  assert.ok(!JSON.stringify(lockedPrep.body).includes(SUMMARY_LOW_REASONING_MARKER));
+  assert.ok(!JSON.stringify(lockedPrep.body).includes(SUMMARY_TOOL_OUTPUT_MARKER));
+
+  // Caller-pinned tool_choice still strips both markers and preserves reasoning_effort=low.
+  const pinnedPrep = prepareToolOutputRequest({ messages: lockedMessages, tool_choice: 'none', reasoning_effort: 'auto' });
+  assert.equal(pinnedPrep.active, false);
+  assert.equal(pinnedPrep.body.reasoning_effort, 'low');
+  assert.equal(pinnedPrep.body.tools, undefined);
+  assert.ok(!JSON.stringify(pinnedPrep.body).includes(SUMMARY_LOW_REASONING_MARKER));
+  assert.ok(!JSON.stringify(pinnedPrep.body).includes(SUMMARY_TOOL_OUTPUT_MARKER));
+
+  // Streamed OpenAI summary tool call restores cleanly with kind='summary' and stopReason='complete'.
+  const source = JSON.stringify({ content: summaryDoc });
+  const openAiChunks = [];
+  for (let i = 0; i < source.length; i += 9) {
+    openAiChunks.push({
+      choices: [{
+        index: 0,
+        delta: {
+          tool_calls: [{
+            index: 0,
+            ...(i === 0 ? { id: 'call_sum', type: 'function' } : {}),
+            function: { ...(i === 0 ? { name: SUMMARY_TOOL_OUTPUT_NAME } : {}), arguments: source.slice(i, i + 9) },
+          }],
+        },
+      }],
+    });
+  }
+  openAiChunks.push({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] });
+  const openAiHost = fakeHost(() => eventStream(openAiChunks));
+  const openAiOut = await readText(await openAiHost.send({ messages: lockedMessages, stream: true }));
+  assert.equal(openAiOut.text, summaryDoc);
+  assert.equal(openAiOut.toolCallLeft, false);
+  assert.equal(openAiHost.sent.length, 1);
+  assert.equal(openAiHost.sent[0].reasoning_effort, 'low');
+  assert.equal(openAiHost.results[0].kind, 'summary');
+  assert.equal(openAiHost.results[0].used, true);
+  assert.equal(openAiHost.results[0].stopReason, 'complete');
+  assert.equal(openAiHost.results[0].split, false);
+
+  // Google partialArgs summary tool call restores cleanly in a single round.
+  const googlePayloads = [
+    { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: SUMMARY_TOOL_OUTPUT_NAME, partialArgs: [{ jsonPath: '$.content', stringValue: '<summary_result>\n片段一' }], willContinue: true } }] } }] },
+    { candidates: [{ content: { role: 'model', parts: [{ functionCall: { partialArgs: [{ jsonPath: '$.content', stringValue: '\n片段二\n</summary_result>' }], willContinue: false } }] } }] },
+  ];
+  const googleHost = fakeHost(() => eventStream(googlePayloads));
+  const googleOut = await readText(await googleHost.send({ messages: unlockedMessages, stream: true }));
+  assert.equal(googleOut.text, '<summary_result>\n片段一\n片段二\n</summary_result>');
+  assert.equal(googleHost.results[0].kind, 'summary');
+  assert.equal(googleHost.results[0].stopReason, 'complete');
+
+  // Summary 524 never triggers main-preset onTimeout toast; incomplete single call never triggers round 2.
+  const timeouts = [];
+  const summary524Host = { fetch: async () => new Response('timeout', { status: 524 }) };
+  installToolOutputTransport({ host: summary524Host, onTimeout: info => timeouts.push(info) });
+  await summary524Host.fetch(GENERATE, { method: 'POST', body: JSON.stringify({ messages: unlockedMessages, stream: true }) });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(timeouts, []);
 });

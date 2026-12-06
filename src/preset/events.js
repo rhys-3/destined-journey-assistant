@@ -33,7 +33,7 @@ export function createEvents(ctx) {
     }
     const action = target.dataset.action;
     if (ctx.state.workspaceBusy) return;
-    if (action.startsWith('setting-') && !['setting-text', 'setting-enabled'].includes(action)) return ctx.handleSettingAction(action, target);
+    if (action.startsWith('setting-') && !['setting-text', 'setting-enabled', 'setting-import-file'].includes(action)) return ctx.handleSettingAction(action, target);
     if (action === 'entry-edit') { if(ctx.state.editorUnlocked)return ctx.openPromptEditor(target.dataset.id);return; }
     if (action === 'entry-new-here') {if(!ctx.state.editorUnlocked)return;return ctx.openPromptEditor('',{block:target.dataset.block});}
     if (action === 'entry-copy' || action === 'entry-delete') return ctx.editEntryAction(action).catch(ctx.showErrorToast);
@@ -223,6 +223,11 @@ export function createEvents(ctx) {
     }
     if (action === 'body-pool-weight') return ctx.setBodyPoolOption(target.dataset.group, target.dataset.option, Number(target.value)).catch(ctx.showErrorToast);
     if (action === 'setting-enabled') return ctx.handleSettingAction(action, target);
+    if (action === 'setting-import-file') {
+      const file = target.files?.[0];
+      target.value = '';
+      return ctx.importCustomSettingsFile(file);
+    }
     if (action === 'placement-field') return ctx.setPlacementField(target.dataset.field,target.value);
     if (action === 'model-draft') { ctx.state.modelDraft[target.dataset.field] = target.value; return; }
     if (action === 'configuration-switch') { if (target.value) ctx.applyConfiguration(target.value).catch(ctx.showErrorToast); else ctx.updateWorkspaceUi(); return; }

@@ -1,8 +1,20 @@
-import { SETTING_LISTS, validateSettingItems, legacySettingItems, settingTextError, readSettingTemplate } from './setting-items.js';
+import { FLAVOR } from '../flavor.js';
+import {
+  SETTING_LISTS,
+  validateSettingItems,
+  legacySettingItems,
+  settingTextError,
+  readSettingTemplate,
+  serializeCustomSettingsBackup,
+  parseCustomSettingsImport,
+  mergeSettingItems,
+  formatCustomSettingsImportSummary,
+} from './setting-items.js';
 
 export function createSettingLists(ctx) {
   const drafts = new Map();
   const undo = new Map();
+  let importUndo = null;
   let contextKey = '';
   let composing = false;
   let contextEpoch = 0;
@@ -14,6 +26,7 @@ export function createSettingLists(ctx) {
   function clearSettingDrafts() {
     drafts.clear();
     undo.clear();
+    importUndo = null;
     composing = false;
     contextEpoch += 1;
     contextKey = currentKey();
@@ -120,7 +133,217 @@ export function createSettingLists(ctx) {
     if (focusId) [...ctx.shadow.querySelectorAll('[data-action="setting-text"]')].find(node => node.dataset.key === key && node.dataset.id === focusId)?.focus({ preventScroll: true });
   }
 
+  function isTransferAvailable() {
+    if (ctx.state.config.configuration_error) return false;
+    return Object.keys(SETTING_LISTS).every(key => {
+      const template = readSettingTemplate(ctx.state.preset, key);
+      return template.ok && template.managed;
+    });
+  }
+
+  function renderCustomSettingsTransferCard() {
+    const available = isTransferAvailable();
+    const disabled = available && !ctx.state.workspaceBusy ? '' : 'disabled';
+    const globalCount = getSettingItems('global_settings').filter(item => item.text.trim()).length;
+    const additionalCount = getSettingItems('user_additional_settings').filter(item => item.text.trim()).length;
+    const escape = ctx.escapeHtml;
+    const undoBtn = importUndo
+      ? `<button type="button" class="text-button" data-action="setting-import-undo" ${disabled}>撤销上次导入</button>`
+      : '';
+    return `<article class="card setting-transfer-card" data-setting-transfer>
+      <div class="card-title">
+        <div>
+          <h4>导入与导出自定义设定</h4>
+          <p>更换新版预设时，先在旧预设点击「导出」，切到新预设再点击「导入」，即可带走全部全局设定与用户附加设定（保留逐条开关与顺序）。也支持直接选择旧版预设 JSON 文件自动提取。</p>
+        </div>
+      </div>
+      <div class="setting-transfer-actions">
+        <button type="button" class="secondary-button" data-action="setting-export" ${disabled}>导出自定义设定</button>
+        <button type="button" class="secondary-button" data-action="setting-import" ${disabled}>导入自定义设定</button>
+        ${undoBtn}
+        <span class="setting-transfer-meta">当前：全局 ${globalCount} 条 · 用户附加 ${additionalCount} 条</span>
+        <input type="file" accept=".json,application/json" data-action="setting-import-file" aria-label="选择自定义设定或旧预设文件" hidden>
+      </div>
+      <div class="field-error" data-setting-transfer-error role="status">${escape('')}</div>
+    </article>`;
+  }
+
+  function updateTransferMeta() {
+    const meta = ctx.shadow?.querySelector('[data-setting-transfer] .setting-transfer-meta');
+    if (!meta) return;
+    const globalCount = getSettingItems('global_settings').filter(item => item.text.trim()).length;
+    const additionalCount = getSettingItems('user_additional_settings').filter(item => item.text.trim()).length;
+    meta.textContent = `当前：全局 ${globalCount} 条 · 用户附加 ${additionalCount} 条`;
+  }
+
+  function updateTransferCard() {
+    const current = ctx.shadow?.querySelector('[data-setting-transfer]');
+    if (!current) return;
+    current.outerHTML = renderCustomSettingsTransferCard();
+  }
+
+  function updateTransferError(message) {
+    const node = ctx.shadow?.querySelector('[data-setting-transfer-error]');
+    if (node) node.textContent = message || '';
+  }
+
+  function commitBothSettingLists(nextGlobal, nextAdditional, label) {
+    const origin = syncSettingContext();
+    const epoch = contextEpoch;
+    if (!isTransferAvailable()) return Promise.reject(new Error('当前预设的自定义设定条目未就绪，请先检查预设结构。'));
+    const validGlobal = validateSettingItems(nextGlobal, 'global_settings');
+    const validAdditional = validateSettingItems(nextAdditional, 'user_additional_settings');
+    for (const key of Object.keys(SETTING_LISTS)) {
+      ctx.debounceTimers.get(`config:setting-list:${key}`)?.flush();
+      drafts.delete(key);
+      undo.delete(key);
+    }
+    const task = ctx.enqueueScriptConfigSave(label, null, () => !ctx.destroyed && currentKey() === origin && contextEpoch === epoch, config => {
+      config.managed_values.global_settings = ctx.clone(validGlobal);
+      config.managed_values.user_additional_settings = ctx.clone(validAdditional);
+    });
+    renderList('global_settings');
+    renderList('user_additional_settings');
+    updateTransferCard();
+    return task.then(result => {
+      if (currentKey() === origin) {
+        renderList('global_settings');
+        renderList('user_additional_settings');
+        updateTransferCard();
+      }
+      return result;
+    });
+  }
+
+  function exportCustomSettings() {
+    updateTransferError('');
+    try {
+      const backup = serializeCustomSettingsBackup(getSettingItems('global_settings'), getSettingItems('user_additional_settings'));
+      if (!backup.global_settings.length && !backup.user_additional_settings.length) {
+        const message = '当前没有可导出的自定义设定内容。';
+        updateTransferError(message);
+        if (typeof toastr !== 'undefined') toastr.info(message, ctx.BUTTON_NAME);
+        return null;
+      }
+      const doc = ctx.shadow?.ownerDocument ?? document;
+      const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
+      const link = doc.createElement('a');
+      link.href = url;
+      link.download = `${FLAVOR.exportLabel}-自定义设定.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const summary = `已导出自定义设定（全局 ${backup.global_settings.length} 条、用户附加 ${backup.user_additional_settings.length} 条）`;
+      ctx.setSaveStatus('saved', summary);
+      if (typeof toastr !== 'undefined') toastr.success(summary, ctx.BUTTON_NAME);
+      return backup;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      updateTransferError(message);
+      ctx.showErrorToast(error);
+      return null;
+    }
+  }
+
+  async function importCustomSettingsData(raw) {
+    updateTransferError('');
+    if (!isTransferAvailable()) {
+      const error = new Error('当前预设的自定义设定条目未就绪，无法导入。');
+      updateTransferError(error.message);
+      throw error;
+    }
+    const parsed = parseCustomSettingsImport(raw, () => ctx.createPromptId());
+    if (!parsed.global_settings.length && !parsed.user_additional_settings.length) {
+      const message = '所选文件中没有可导入的自定义设定条目。';
+      updateTransferError(message);
+      if (typeof toastr !== 'undefined') toastr.info(message, ctx.BUTTON_NAME);
+      return null;
+    }
+    const mode = await ctx.dialogs.form({
+      title: '导入自定义设定',
+      message: formatCustomSettingsImportSummary(parsed),
+      choices: [
+        ['覆盖当前', 'replace'],
+        ['追加合并', 'merge'],
+        ['取消', null],
+      ],
+      cancelValue: null,
+    });
+    if (!mode) return null;
+    const prevGlobal = getSettingItems('global_settings');
+    const prevAdditional = getSettingItems('user_additional_settings');
+    let nextGlobal;
+    let nextAdditional;
+    let toastMessage;
+    if (mode === 'merge') {
+      const mergedGlobal = mergeSettingItems(prevGlobal, parsed.global_settings, () => ctx.createPromptId());
+      const mergedAdditional = mergeSettingItems(prevAdditional, parsed.user_additional_settings, () => ctx.createPromptId());
+      nextGlobal = mergedGlobal.items;
+      nextAdditional = mergedAdditional.items;
+      toastMessage = `已追加合并自定义设定：新增全局 ${mergedGlobal.added} 条、用户附加 ${mergedAdditional.added} 条`;
+    } else {
+      nextGlobal = parsed.global_settings;
+      nextAdditional = parsed.user_additional_settings;
+      toastMessage = `已覆盖导入自定义设定：全局 ${nextGlobal.length} 条、用户附加 ${nextAdditional.length} 条`;
+    }
+    importUndo = { global_settings: ctx.clone(prevGlobal), user_additional_settings: ctx.clone(prevAdditional) };
+    try {
+      await commitBothSettingLists(nextGlobal, nextAdditional, '导入自定义设定');
+      ctx.setSaveStatus('saved', toastMessage);
+      if (typeof toastr !== 'undefined') toastr.success(toastMessage, ctx.BUTTON_NAME);
+      return { mode, global_settings: nextGlobal, user_additional_settings: nextAdditional };
+    } catch (error) {
+      importUndo = null;
+      updateTransferCard();
+      updateTransferError(error instanceof Error ? error.message : String(error));
+      ctx.showErrorToast(error);
+      throw error;
+    }
+  }
+
+  async function importCustomSettingsFile(file) {
+    if (!file) return null;
+    updateTransferError('');
+    try {
+      const text = await file.text();
+      let raw;
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        throw new Error('文件不是有效的 JSON 格式，请重新选择。');
+      }
+      return await importCustomSettingsData(raw);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      updateTransferError(message);
+      ctx.showErrorToast(error);
+      return null;
+    }
+  }
+
+  async function undoCustomSettingsImport() {
+    if (!importUndo) return;
+    const snapshot = importUndo;
+    importUndo = null;
+    try {
+      await commitBothSettingLists(snapshot.global_settings, snapshot.user_additional_settings, '撤销自定义设定导入');
+      const message = '已恢复导入前的自定义设定';
+      ctx.setSaveStatus('saved', message);
+      if (typeof toastr !== 'undefined') toastr.info(message, ctx.BUTTON_NAME);
+    } catch (error) {
+      importUndo = snapshot;
+      updateTransferCard();
+      ctx.showErrorToast(error);
+    }
+  }
+
   function handleSettingAction(action, target) {
+    if (action === 'setting-export') return exportCustomSettings();
+    if (action === 'setting-import') {
+      const input = ctx.shadow?.querySelector('[data-action="setting-import-file"]');
+      if (input) { input.value = ''; input.click(); }
+      return;
+    }
+    if (action === 'setting-import-undo') return undoCustomSettingsImport();
     const key = target.dataset.key;
     const items = getSettingItems(key);
     const index = items.findIndex(item => item.id === target.dataset.id);
@@ -152,6 +375,7 @@ export function createSettingLists(ctx) {
     } else return;
     const task = setSettingItems(key, items, false);
     renderList(key, focusId);
+    updateTransferCard();
     return task.catch(ctx.showErrorToast);
   }
 
@@ -168,6 +392,7 @@ export function createSettingLists(ctx) {
     }
     const error = settingTextError(item.text, key);
     updateListError(key, error);
+    updateTransferMeta();
     return setSettingItems(key, items).catch(failure => {
       if (!error) ctx.showErrorToast(failure);
     });
@@ -179,5 +404,22 @@ export function createSettingLists(ctx) {
     if (!composing) handleSettingInput(event.target);
   }
 
-  return { getSettingItems, setSettingItems, clearSettingDrafts, syncSettingContext, hasSettingDraftErrors, isSettingComposing, renderSettingList, resizeSettingInputs, handleSettingAction, handleSettingInput, handleSettingComposition };
+  return {
+    getSettingItems,
+    setSettingItems,
+    clearSettingDrafts,
+    syncSettingContext,
+    hasSettingDraftErrors,
+    isSettingComposing,
+    renderSettingList,
+    renderCustomSettingsTransferCard,
+    exportCustomSettings,
+    importCustomSettingsData,
+    importCustomSettingsFile,
+    undoCustomSettingsImport,
+    resizeSettingInputs,
+    handleSettingAction,
+    handleSettingInput,
+    handleSettingComposition,
+  };
 }

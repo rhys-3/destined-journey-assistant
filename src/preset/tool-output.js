@@ -9,14 +9,19 @@
 // built from that block delivers the rest. Without the block one request is made.
 
 export const TOOL_OUTPUT_MARKER = '<|命定_工具输出|>';
+export const SUMMARY_TOOL_OUTPUT_MARKER = '<|命定_总结工具输出|>';
+export const SUMMARY_LOW_REASONING_MARKER = '<|命定_总结_低推理|>';
 export const CONTINUE_OPEN = '<|命定_续写开始|>';
 export const CONTINUE_CLOSE = '<|命定_续写结束|>';
 export const TOOL_OUTPUT_NAME = 'submit_recorder_output';
+export const SUMMARY_TOOL_OUTPUT_NAME = 'submit_summary_output';
 export const TOOL_OUTPUT_PARAM = 'content';
 
 const GENERATE_PATH = /\/api\/backends\/chat-completions\/generate(?:[?#]|$)/u;
 const escapeMarker = marker => marker.replace(/[|]/gu, '\\|');
 const MARKER_LINE = new RegExp(escapeMarker(TOOL_OUTPUT_MARKER) + '[ \\t]*\\r?\\n?', 'gu');
+const SUMMARY_MARKER_LINE = new RegExp(escapeMarker(SUMMARY_TOOL_OUTPUT_MARKER) + '[ \\t]*\\r?\\n?', 'gu');
+const SUMMARY_LOW_REASONING_LINE = new RegExp(escapeMarker(SUMMARY_LOW_REASONING_MARKER) + '[ \\t]*\\r?\\n?', 'gu');
 const CONTINUE_BLOCK = new RegExp('\\s*' + escapeMarker(CONTINUE_OPEN) + '([\\s\\S]*?)' + escapeMarker(CONTINUE_CLOSE) + '[ \\t]*\\r?\\n?', 'gu');
 
 const TOOL_DEFINITION = Object.freeze({
@@ -34,10 +39,50 @@ const TOOL_DEFINITION = Object.freeze({
   },
 });
 
+const SUMMARY_TOOL_DEFINITION_STANDARD = Object.freeze({
+  type: 'function',
+  function: {
+    name: SUMMARY_TOOL_OUTPUT_NAME,
+    description: 'Deliver the complete archive summary document for this request in the content argument.',
+    parameters: {
+      type: 'object',
+      properties: {
+        [TOOL_OUTPUT_PARAM]: { type: 'string', description: 'The complete archive summary document, including <archive_plan> if enabled and <summary_result>...</summary_result>.' },
+      },
+      required: [TOOL_OUTPUT_PARAM],
+    },
+  },
+});
+
+const SUMMARY_TOOL_DEFINITION_LOCKED = Object.freeze({
+  type: 'function',
+  function: {
+    name: SUMMARY_TOOL_OUTPUT_NAME,
+    description: 'Deliver the complete archive summary document for this request. Native reasoning is the single word "Ready", then end native reasoning at once; write any required checklist inside <archive_plan> in the content argument.',
+    parameters: {
+      type: 'object',
+      properties: {
+        [TOOL_OUTPUT_PARAM]: { type: 'string', description: 'The complete archive summary document, including <archive_plan> if enabled and <summary_result>...</summary_result>.' },
+      },
+      required: [TOOL_OUTPUT_PARAM],
+    },
+  },
+});
+
 function textParts(message) {
   if (typeof message?.content === 'string') return [message.content];
   if (!Array.isArray(message?.content)) return [];
   return message.content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text);
+}
+
+function mapMessageText(message, transform) {
+  if (typeof message?.content === 'string') return { ...message, content: transform(message.content) };
+  if (!Array.isArray(message?.content)) return message;
+  return {
+    ...message,
+    content: message.content.map(part => part?.type === 'text' && typeof part.text === 'string'
+      ? { ...part, text: transform(part.text) } : part),
+  };
 }
 
 function stripMarkers(message, continuations) {
@@ -45,32 +90,95 @@ function stripMarkers(message, continuations) {
     continuations.push(inner.trim());
     return '';
   });
-  if (typeof message?.content === 'string') return { ...message, content: strip(message.content) };
-  if (!Array.isArray(message?.content)) return message;
+  return mapMessageText(message, strip);
+}
+
+function stripSummaryToolMarker(message) {
+  return mapMessageText(message, text => text.replace(SUMMARY_MARKER_LINE, ''));
+}
+
+function stripSummaryLowReasoningMarker(message) {
+  return mapMessageText(message, text => text.replace(SUMMARY_LOW_REASONING_LINE, ''));
+}
+
+/**
+ * Strips the summary low-reasoning transport marker and sets `reasoning_effort: 'low'`
+ * on the outgoing chat-completion body. Returns null when no summary low-reasoning
+ * marker is present.
+ */
+export function prepareSummaryLowReasoning(body) {
+  if (!body || !Array.isArray(body.messages)) return null;
+  if (!body.messages.some(message => textParts(message).some(text => text.includes(SUMMARY_LOW_REASONING_MARKER)))) return null;
+  const messages = body.messages.map(stripSummaryLowReasoningMarker);
   return {
-    ...message,
-    content: message.content.map(part => part?.type === 'text' && typeof part.text === 'string'
-      ? { ...part, text: strip(part.text) } : part),
+    body: { ...body, messages, reasoning_effort: 'low' },
+    lowReasoning: true,
   };
 }
 
 /** Returns the rewritten request body, or null when the request is not a tool-output request. */
-export function prepareToolOutputRequest(body) {
+export function prepareToolOutputRequest(body, { summaryLowReasoning = false } = {}) {
   if (!body || !Array.isArray(body.messages)) return null;
-  if (!body.messages.some(message => textParts(message).some(text => text.includes(TOOL_OUTPUT_MARKER)))) return null;
+  const hasStoryMarker = body.messages.some(message => textParts(message).some(text => text.includes(TOOL_OUTPUT_MARKER)));
+  const hasSummaryMarker = !hasStoryMarker && body.messages.some(message => textParts(message).some(text => text.includes(SUMMARY_TOOL_OUTPUT_MARKER)));
+  if (!hasStoryMarker && !hasSummaryMarker) return null;
+
   // A caller that disables or pins tool use keeps control of the request.
   const choice = body.tool_choice;
   const callerPinned = choice === 'none' || choice === 'required' || (choice !== null && typeof choice === 'object');
+
+  if (hasSummaryMarker) {
+    const lowPrep = prepareSummaryLowReasoning(body);
+    const lowActive = summaryLowReasoning || !!lowPrep;
+    const sourceBody = lowPrep ? lowPrep.body : body;
+    const messages = sourceBody.messages.map(stripSummaryToolMarker);
+    const base = lowActive ? { ...sourceBody, messages, reasoning_effort: 'low' } : { ...sourceBody, messages };
+    if (callerPinned) {
+      return {
+        body: base,
+        active: false,
+        continuation: '',
+        kind: 'summary',
+        toolName: SUMMARY_TOOL_OUTPUT_NAME,
+        documentEnd: SUMMARY_DOCUMENT_END,
+        lowReasoning: lowActive,
+      };
+    }
+    const tools = (Array.isArray(base.tools) ? base.tools : []).filter(tool => tool?.function?.name !== SUMMARY_TOOL_OUTPUT_NAME);
+    const definition = structuredClone(lowActive ? SUMMARY_TOOL_DEFINITION_LOCKED : SUMMARY_TOOL_DEFINITION_STANDARD);
+    return {
+      body: { ...base, tools: [...tools, definition], tool_choice: 'auto' },
+      active: true,
+      continuation: '',
+      kind: 'summary',
+      toolName: SUMMARY_TOOL_OUTPUT_NAME,
+      documentEnd: SUMMARY_DOCUMENT_END,
+      lowReasoning: lowActive,
+    };
+  }
+
   const continuations = [];
   const messages = body.messages.map(message => stripMarkers(message, continuations));
   const continuation = continuations.filter(Boolean).at(-1) ?? '';
-  if (callerPinned) return { body: { ...body, messages }, active: false, continuation: '' };
+  if (callerPinned) {
+    return {
+      body: { ...body, messages },
+      active: false,
+      continuation: '',
+      kind: 'story',
+      toolName: TOOL_OUTPUT_NAME,
+      documentEnd: DOCUMENT_END,
+    };
+  }
   const tools = (Array.isArray(body.tools) ? body.tools : []).filter(tool => tool?.function?.name !== TOOL_OUTPUT_NAME);
   const definition = structuredClone(TOOL_DEFINITION);
   return {
     body: { ...body, messages, tools: [...tools, definition], tool_choice: 'auto' },
     active: true,
     continuation,
+    kind: 'story',
+    toolName: TOOL_OUTPUT_NAME,
+    documentEnd: DOCUMENT_END,
   };
 }
 
@@ -128,6 +236,7 @@ export function createArgumentReader(field = TOOL_OUTPUT_PARAM) {
 
 // The preset's reply document. A reply is complete once it closes after its body.
 export const DOCUMENT_END = '</recorder_output>';
+export const SUMMARY_DOCUMENT_END = '</summary_result>';
 const BODY_START = /<recorder_body>|<gametxt>/u;
 
 /**
@@ -138,7 +247,13 @@ const BODY_START = /<recorder_body>|<gametxt>/u;
  * document closed before any body is held back, because the body follows in
  * a continuation; flushHeld releases it if none comes.
  */
-export function createReplyRestorer({ now = () => Date.now(), startedAt = now() } = {}) {
+export function createReplyRestorer({
+  now = () => Date.now(),
+  startedAt = now(),
+  toolName = TOOL_OUTPUT_NAME,
+  documentEnd = DOCUMENT_END,
+  holdBeforeBody = true,
+} = {}) {
   // Arrivals count from the request, since a relay may hold back even the headers.
   const started = startedAt;
   const stats = { used: false, calls: 0, toolChunks: 0, toolChars: 0, plainChars: 0, received: 0, delivered: '', arrivals: [] };
@@ -148,9 +263,9 @@ export function createReplyRestorer({ now = () => Date.now(), startedAt = now() 
 
   // Splits off a trailing close tag (or its unfinished start) while no body has appeared.
   function splitHeld(text) {
-    if (BODY_START.test(stats.delivered + text)) return [text, ''];
+    if (!holdBeforeBody || BODY_START.test(stats.delivered + text)) return [text, ''];
     const at = text.lastIndexOf('<');
-    if (at < 0 || !DOCUMENT_END.startsWith(text.slice(at).trimEnd())) return [text, ''];
+    if (at < 0 || !documentEnd.startsWith(text.slice(at).trimEnd())) return [text, ''];
     let start = at;
     while (start > 0 && /\s/u.test(text[start - 1])) start -= 1;
     return [text.slice(0, start), text.slice(start)];
@@ -158,7 +273,7 @@ export function createReplyRestorer({ now = () => Date.now(), startedAt = now() 
 
   // More text after a complete held close means it was premature: drop the tag.
   function settleHeld(text) {
-    if (held.trim() === DOCUMENT_END && /\S/u.test(text)) held = held.match(/^\s*/u)[0];
+    if (held.trim() === documentEnd && /\S/u.test(text)) held = held.match(/^\s*/u)[0];
   }
 
   function take(text) {
@@ -206,7 +321,7 @@ export function createReplyRestorer({ now = () => Date.now(), startedAt = now() 
       for (const part of parts) {
         const call = part?.functionCall;
         const continuing = googleOpen && !!call;
-        if (!call || (!continuing && call.name !== TOOL_OUTPUT_NAME)) {
+        if (!call || (!continuing && call.name !== toolName)) {
           if (!call && typeof part?.text === 'string' && part.thought !== true) {
             const text = plain(part.text);
             if (text) restored.push({ ...part, text });
@@ -250,11 +365,11 @@ export function createReplyRestorer({ now = () => Date.now(), startedAt = now() 
           const name = call?.function?.name;
           const key = call?.index ?? (choice.message ? 'message:' + position : 'stream');
           let reader = openAiReaders.get(key);
-          if (name === TOOL_OUTPUT_NAME && (!reader || reader.closed)) {
+          if (name === toolName && (!reader || reader.closed)) {
             startCall();
             reader = createArgumentReader();
             openAiReaders.set(key, reader);
-          } else if (name && name !== TOOL_OUTPUT_NAME) {
+          } else if (name && name !== toolName) {
             others.push(call);
             return;
           } else if (!reader) {
@@ -325,8 +440,8 @@ export function continuationBody(body, delivered, instruction = CONTINUE_INSTRUC
 }
 
 /** Why the reply ends after `round`, or null when another round should follow. */
-function stopReason(stats, round, receivedBefore, maxRounds) {
-  if (stats.delivered.includes(DOCUMENT_END)) return 'complete';
+function stopReason(stats, round, receivedBefore, maxRounds, documentEnd = DOCUMENT_END) {
+  if (stats.delivered.includes(documentEnd)) return 'complete';
   if (stats.received <= receivedBefore) return 'empty';
   if (round >= maxRounds) return maxRounds === 1 ? 'single' : 'limit';
   return null;
@@ -337,7 +452,7 @@ function stopReason(stats, round, receivedBefore, maxRounds) {
  * round's restored lines pass through as they arrive; a round's own [DONE] is
  * held back so the host keeps reading until the last round ends.
  */
-function relayEventStreams(first, { restorer, nextRound, onRoundError, onDone, classes, maxRounds }) {
+function relayEventStreams(first, { restorer, nextRound, onRoundError, onDone, classes, maxRounds, documentEnd = DOCUMENT_END }) {
   const { ReadableStream, TextDecoder, TextEncoder } = classes;
   const encoder = new TextEncoder();
   let reader = null;
@@ -379,7 +494,7 @@ function relayEventStreams(first, { restorer, nextRound, onRoundError, onDone, c
           if (pending) emit([pending]);
           reader = null;
           restorer.stats.rounds = round;
-          const reason = cancelled ? 'cancelled' : stopReason(restorer.stats, round, receivedBefore, maxRounds);
+          const reason = cancelled ? 'cancelled' : stopReason(restorer.stats, round, receivedBefore, maxRounds, documentEnd);
           if (reason) { restorer.stats.stopReason = reason; break; }
           response = await nextRound(restorer.stats.delivered);
           if (!response.ok || !response.body) {
@@ -417,7 +532,7 @@ function appendText(payload, text) {
 }
 
 /** Restores one or more complete JSON rounds into the first round's body. */
-async function relayJsonRounds(first, { restorer, nextRound, onRoundError, onDone, classes, maxRounds }) {
+async function relayJsonRounds(first, { restorer, nextRound, onRoundError, onDone, classes, maxRounds, documentEnd = DOCUMENT_END }) {
   const text = await first.text();
   let merged;
   try { merged = restorer.restore(JSON.parse(text)); }
@@ -425,7 +540,7 @@ async function relayJsonRounds(first, { restorer, nextRound, onRoundError, onDon
   let receivedBefore = 0;
   for (let round = 1; ; round += 1) {
     restorer.stats.rounds = round;
-    const reason = stopReason(restorer.stats, round, receivedBefore, maxRounds);
+    const reason = stopReason(restorer.stats, round, receivedBefore, maxRounds, documentEnd);
     if (reason) { restorer.stats.stopReason = reason; break; }
     receivedBefore = restorer.stats.received;
     const deliveredBefore = restorer.stats.delivered.length;
@@ -485,10 +600,14 @@ export function installToolOutputTransport({
     try { parsed = JSON.parse(init.body); } catch { parsed = null; }
     if (!parsed || typeof parsed !== 'object') return original.call(this, input, init);
 
-    let prepared = null;
-    try { prepared = prepareToolOutputRequest(parsed); } catch { prepared = null; }
+    let summaryLow = null;
+    try { summaryLow = prepareSummaryLowReasoning(parsed); } catch { summaryLow = null; }
+    const baseBody = summaryLow ? summaryLow.body : parsed;
 
-    let requestBody = prepared ? prepared.body : parsed;
+    let prepared = null;
+    try { prepared = prepareToolOutputRequest(baseBody, { summaryLowReasoning: !!summaryLow }); } catch { prepared = null; }
+
+    let requestBody = prepared ? prepared.body : baseBody;
     let transformed = null;
     if (typeof transformRequest === 'function') {
       try {
@@ -504,28 +623,37 @@ export function installToolOutputTransport({
     }
 
     if (!prepared) {
-      if (!transformed?.body) return original.call(this, input, init);
+      if (!transformed?.body && !summaryLow) return original.call(this, input, init);
       return original.call(this, input, { ...init, body: JSON.stringify(requestBody) });
     }
 
+    const kind = prepared.kind ?? 'story';
+    const isSummary = kind === 'summary';
+    const documentEnd = prepared.documentEnd ?? DOCUMENT_END;
     const activeBody = requestBody;
     const startedAt = Date.now();
     const send = body => original.call(this, input, { ...init, body: JSON.stringify(body) });
     const response = await send(activeBody);
-    if (prepared.active && !response.ok) noticeTimeout(response, onTimeout);
+    if (prepared.active && !response.ok && !isSummary) noticeTimeout(response, onTimeout);
     if (!prepared.active || !response.ok || !response.body) return response;
-    const restorer = createReplyRestorer({ startedAt });
+    const restorer = createReplyRestorer({
+      startedAt,
+      toolName: prepared.toolName ?? TOOL_OUTPUT_NAME,
+      documentEnd,
+      holdBeforeBody: !isSummary,
+    });
     const options = {
       restorer,
       classes,
-      maxRounds: prepared.continuation ? MAX_ROUNDS : 1,
+      documentEnd,
+      maxRounds: !isSummary && prepared.continuation ? MAX_ROUNDS : 1,
       nextRound: async delivered => {
         const next = await send(continuationBody(activeBody, delivered, continuationInstruction(delivered, prepared.continuation)));
-        if (!next.ok) noticeTimeout(next, onTimeout);
+        if (!next.ok && !isSummary) noticeTimeout(next, onTimeout);
         return next;
       },
       onRoundError,
-      onDone: stats => onResult({ ...stats, split: !!prepared.continuation, streamed: activeBody.stream === true }),
+      onDone: stats => onResult({ ...stats, kind, split: !isSummary && !!prepared.continuation, streamed: activeBody.stream === true }),
     };
     const type = response.headers.get('content-type') ?? '';
     return activeBody.stream === true && !type.includes('application/json')

@@ -85,7 +85,8 @@ export function createCustomModels(ctx) {
 
   async function setCustomTail(id, mode, replaceEdited = false) {
     ctx.assertData(ctx.state.editorUnlocked,'请先打开编辑模式');
-    return ctx.runWorkspaceOperation('切换尾部类型', async current => {
+    let streamingEnabled = false;
+    await ctx.runWorkspaceOperation('切换尾部类型', async current => {
       ctx.assertData(GEMINI_TAIL_MODES.includes(mode), '尾部类型无效');
       const next = ctx.clone(ctx.state.config);
       const model = next.custom_models.find(item => item.id === id);
@@ -103,8 +104,13 @@ export function createCustomModels(ctx) {
       tail.name = '🔌 ' + model.label + GEMINI_TAIL_LABELS[mode];
       model.tailMode = mode;
       model.tailBaseline = { content: source.content, role: source.role };
+      const nextRegistry = ctx.modelRegistry(next);
+      const enabled = ctx.detectModelAdapter(preset, nextRegistry) === id
+        && ctx.ensureStreamingForToolOutput?.(preset, nextRegistry) === true;
       await ctx.writeWorkspace(preset, next, current);
+      streamingEnabled = enabled;
     });
+    if (streamingEnabled) ctx.notifyToolOutputStreamingEnabled?.();
   }
 
   function updateWorkspaceUi() {

@@ -33,7 +33,6 @@
 | src/platform/storage-keys.js | 按版本命名空间生成持久化键名 |
 | src/flavor.js | 构建期版本标识、界面名称与存储命名空间 |
 | src/ui/、src/summary/ui/ | 设置主题、统一弹窗与总结子页面 |
-| src/summary/presetDefaults.js | 旧版默认提示词，仅用于迁移识别 |
 | loader.js | 固定版本加载与重试 |
 
 只有一份 ES 模块运行时源码，构建按版本生成命定版（`dist/destined-journey-assistant.js`）与通用角色扮演版（`dist/destined-journey-assistant-general.js`）两个自包含 bundle：无模块导入、无 CDN 引用，可直接作为酒馆助手脚本内容；旧总结 dist 是冻结兼容资产。两个 bundle 共用源码，通过 `src/flavor.js` 注入标识和命名空间，并按 flavor 区分变量模式是否联动世界书：脚本按钮与面板标题、全局单例键、界面元素前缀、总结脚本变量与聊天变量前缀、总结世界书名称前缀、讨论模式聊天变量。命定版沿用已发布标识，命定·织梦 Reverie 的显示名称更新后仍使用 `general_summary_`、`general_discussion_mode` 与 `通用总结世界书_<后缀>`，因此两个助手可以同时安装而不会互相读取或覆盖设置、绑定、档案与显隐记录。构建期只注入所选版本，产物不包含另一方的标识。
@@ -66,13 +65,13 @@ taskRunner 为一轮建立一个互斥任务，设置快照在整轮固定。串
 
 主连接与自定义 API 都经 generateRaw。自动模式以目标材料 dry-run 扫描世界书，过滤前后置资料中的整条自身总结和变量更新控制块，跳过深度条目。手选模式按聊天保存模式及书名、UID，从仍绑定的书读取已选正文，交由宿主展开宏、世界书正则及 EJS。两种模式共用角色、用户和场景宏、独立的此前记忆及普通／大总结提示词编译流程。max_chat_history=0 与空历史覆盖阻止夹带实时 RP 历史。自动重试复用展开后的材料和请求参数。
 
-api 直接将编译好的自然 role、顺序和内容交给 generateRaw，不注入防合并标记，不注册发送事件或序列化补丁。配套预设只处理含其完整正文边界的请求，总结因此自然跳过。酒馆连接的后处理、停止词与接口角色转换保持原设置；助手不再承担旧全局 SP 合并器的隔离。独立 generation_id、取消、超时和上下文核对仍由 lifecycle 负责。
+api 默认将编译好的自然 role、顺序和内容交给 generateRaw，不注入防合并标记，不注册发送事件或序列化补丁。开启总结「轻度／重度输入转义」时，`macros.compilePrompt` 复用 `src/preset/input-escape.js` 的纯编码函数对世界书/角色、此前记忆、本批材料与敏感内容声明编码，保留 XML 协议标签、输出规则、`"Ready"` 与预填充明文。开启「卡原生思维链」或「一次工具调用」时，`prepareGeneration` 仅附加内部传输标记 `<|命定_总结_低推理|>`／`<|命定_总结工具输出|>`，由 `tool-output.js` 在发往 `/api/backends/chat-completions/generate` 前剥离并分别写入 `reasoning_effort: 'low'` 或 `submit_summary_output` 单次工具定义与响应还原；预览与上次发送展示均隐藏这些内部标记。配套预设只处理含其完整正文边界的请求，总结因此自然跳过。酒馆连接的后处理、停止词与接口角色转换保持原设置；助手不再承担旧全局 SP 合并器的隔离。独立 generation_id、取消、超时和上下文核对仍由 lifecycle 负责。
 
 ## Gemini 工具输出
 
 Gemini 尾部按 `GEMINI_TAIL_MODES` 顺序对应预填充、非预填充、工具一次调用、工具两次调用四个条目，四者互斥。两个工具条目以 `<|命定_工具输出|>` 开头；两次调用条目另含 `<|命定_续写开始|>`…`<|命定_续写结束|>` 包裹的续写提示。受管宏展开时保留这些标记，不作为未知命定宏移除。
 
-助手启动时包装酒馆页面的 fetch，卸载时恢复；已被其他脚本再次包装时只停用自身。只有发往 `/api/backends/chat-completions/generate` 且消息含该标记的请求会被处理：移除标记，取出并移除续写提示，追加唯一的 `submit_recorder_output` 函数工具（参数 `content`）并设置 `tool_choice: auto`。工具说明固定，本轮输入及其图文顺序沿用消息后处理的结果。调用方已指定 `none`、`required` 或具体工具时只移除标记与续写提示，不追加工具。其他请求、总结和 generateRaw 不受影响。
+助手启动时包装酒馆页面的 fetch，卸载时恢复；已被其他脚本再次包装时只停用自身。发往 `/api/backends/chat-completions/generate` 且消息含正文 `<|命定_工具输出|>` 标记的请求会被处理：移除标记，取出并移除续写提示，追加唯一的 `submit_recorder_output` 函数工具（参数 `content`）并设置 `tool_choice: auto`。工具说明固定，本轮输入及其图文顺序沿用消息后处理的结果。调用方已指定 `none`、`required` 或具体工具时只移除标记与续写提示，不追加工具。发往同一接口的总结请求若含 `<|命定_总结_低推理|>` 或 `<|命定_总结工具输出|>`，同样在发送前剥离标记并分别设置 `reasoning_effort: 'low'` 与单轮 `submit_summary_output` 工具（结束标签 `</summary_result>`、`maxRounds=1`、`stats.kind='summary'`，不触发正文专用提示）。不含这些标记的请求不受影响。
 
 响应在酒馆读取前改写：OpenAI 兼容格式的 `tool_calls` 参数按片段增量解码为 `delta.content`／`message.content`，`finish_reason: tool_calls` 改为 `stop`；Google 格式的 `functionCall` 按 `partialArgs` 或完整 `args` 改为文本 part，思考 part 原样保留。一轮回复可含多次调用，按到达顺序拼接：OpenAI 兼容格式按调用 index 区分，缺少 index 时以带名称的片段在上一调用结束后开始新调用；Google 格式的 `partialArgs` 在 `willContinue` 为真时继续同一调用。拼接处缺少换行时补一个换行。统计记录调用次数，以及从请求发出起算的各段到达时间。其他函数调用、非 JSON 数据行与错误响应不改动。酒馆因此按普通回复渲染、流式、swipe 与继续生成，不经过自身的函数调用流程，聊天记录中也没有工具消息。模型未调用工具时正文原样通过并提示。工具输出请求返回 524，或错误正文中含 524 时，另行提示等待完整参数导致的超时；错误响应本身仍原样交给酒馆。
 

@@ -229,7 +229,7 @@ export function createRender(ctx) {
         `).join('')}
       </div>
       <article class="card">
-        <div class="card-title"><div><h4>Gemini 尾部模式</h4><p>仅在 Gemini 适配时生效。一般使用非预填充即可；输出经常被截断时再改用工具输出，适用于 Gemini 3.7 Flash、3.8 Flash、4 Argon 等，无需开启酒馆的函数调用。工具调用基本非流式：一次调用要等全文写完才显示，回复较长时可能超时；两次调用先交公开检查、再自动请求正文，不易超时，但会发送两次请求、花费更多。</p></div></div>
+        <div class="card-title"><div><h4>Gemini 尾部模式</h4><p>仅在 Gemini 适配时生效。一般使用非预填充即可；输出经常被截断时再改用工具输出，适用于 Gemini 3.7 Flash、3.8 Flash、4 Argon 等，无需开启酒馆的函数调用。工具调用需开启流式输出（切换时若未开启会自动打开），但内容通常要等整段工具参数写完后才会一次性显示：一次调用要等全文写完才显示，回复较长时可能超时；两次调用先交公开检查、再自动请求正文，不易超时，但会发送两次请求、花费更多。</p></div></div>
         <div class="segmented">
           ${GEMINI_TAIL_MODES.map(mode => choiceButton('gemini-tail', mode, GEMINI_TAIL_LABELS[mode], tail === mode, current !== 'Gemini' || !ctx.geminiTailAvailable(mode))).join('')}
         </div>

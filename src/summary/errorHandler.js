@@ -30,11 +30,14 @@ const extractHttpStatus = (error) => {
   return match ? Number(match[1]) : null;
 };
 
-export function summaryRequestMessage(error, streamGeneration) {
+export function summaryRequestMessage(error, streamGeneration, tailMode = 'no-prefill') {
   const status = extractHttpStatus(error);
   if (status === 401 || status === 403) return '连接认证失败，请检查密钥和权限';
   if (status === 429) return '接口繁忙或额度受限';
   if (status === 524 || status === 504) {
+    if (tailMode === 'tool') {
+      return `总结请求遇到网关超时（HTTP ${status}）。一次工具调用需等待全文写完才返回，可减少每批楼层数、换用超时更宽松的连接，或切回「非预填充」。`;
+    }
     const advice = streamGeneration ? '请检查中转是否及时转发流式内容，或换用其他连接。' : '可在总结的连接设置中开启流式，或换用等待时间更长的连接。';
     return `总结请求遇到网关超时（HTTP ${status}）。${advice}`;
   }

@@ -1,6 +1,6 @@
 // Dependencies use live accessors so asynchronous operations share the current state.
 import { promptDescription } from './descriptions.js';
-import { NSFW_GROUP, NSFW_EXTRA, normalizeBlockId } from './definitions.js';
+import { NSFW_GROUP, NSFW_EXTRA, INPUT_OPTIONS_GROUP, normalizeBlockId } from './definitions.js';
 
 export function createPlacement(ctx) {
   function migrateAuthorLayout(value) {
@@ -31,6 +31,20 @@ export function createPlacement(ctx) {
       });
     }
     for (const block of layout.blocks) if (block.id === 'adult-extra') block.id = NSFW_EXTRA;
+    if (!layout.blocks.some(block => block.id === INPUT_OPTIONS_GROUP)) {
+      const afterBody = layout.blocks.find(block => block.id === 'after-body');
+      const index = afterBody ? layout.blocks.indexOf(afterBody) : layout.blocks.length;
+      layout.blocks.splice(index, 0, {
+        id: INPUT_OPTIONS_GROUP,
+        page: afterBody?.page ?? 'daily',
+        label: '输入选项',
+        kind: 'single',
+        order: afterBody ? afterBody.order - 0.5 : 9.5,
+        hidden: false,
+        allowNone: true,
+        defaultId: '',
+      });
+    }
     layout.blocks = layout.blocks.filter(block => block.id !== 'cache' || block.kind !== 'builtin');
     // v4 placed discussion-only prompt controls on their own page. v5 keeps
     // the native switch hidden and folds the actual prompt contracts back into
@@ -52,7 +66,8 @@ export function createPlacement(ctx) {
       ['plot-pace', 'daily', '剧情推进', 'single'], ['person', 'daily', '叙事人称', 'builtin'],
       ['actor-control', 'daily', '抢话控制', 'single'], ['retelling', 'daily', '输入转述', 'single'],
       ['ending', 'daily', '结尾方式', 'single'], ['narrative-extra', 'daily', '叙事增强', 'toggles'],
-      ['event-chain', 'daily', '配合世界书事件链', 'builtin'], ['after-body', 'daily', '正文后附加内容', 'toggles'],
+      ['event-chain', 'daily', '配合世界书事件链', 'builtin'], ['input-options', 'daily', '输入选项', 'single'],
+      ['after-body', 'daily', '正文后附加内容', 'toggles'],
       ['base-tone', 'style', '基调', 'single'], ['main-style', 'style', '主文风', 'single'],
       ['style-extra', 'style', '风格增强', 'toggles'], ['beautify', 'style', '美化', 'toggles'],
       ['preference', 'custom-settings', '全局设定', 'builtin'], ['user-additional', 'custom-settings', '用户附加设定', 'builtin'],
@@ -75,7 +90,7 @@ export function createPlacement(ctx) {
     kind,
     order,
     hidden: false,
-    allowNone: false,
+    allowNone: id === INPUT_OPTIONS_GROUP,
     defaultId: ctx.DEFAULT_GROUP_OPTION_IDS[id] ?? '' })),
     trash: []
   };
@@ -321,8 +336,23 @@ export function createPlacement(ctx) {
     }
     const nsfwClass = block.id === NSFW_GROUP ? ' nsfw-modes' : block.id === NSFW_EXTRA ? ' nsfw-options' : '';
     const label = block.id === NSFW_EXTRA && ['成人可选描写','附加描写'].includes(block.label) ? 'NSFW可选' : block.label;
-    const help = block.id === NSFW_GROUP ? '选择一种模式，切换后自动保存。' : block.id === NSFW_EXTRA ? '各项独立开关，切换模式时保留选择。' : '';
-    return `<section class="placement-section${nsfwClass}" data-placement-block="${ctx.escapeHtml(block.id)}"><div class="card-title"><h4>${ctx.escapeHtml(label)}</h4>${add}</div>${help?`<p class="nsfw-section-help">${help}</p>`:''}${dedicated}${prompts.length?`<div class="placement-list">${prompts.map(renderPlacedPrompt).join('')}</div>`:''}</section>`;
+    const allowNoneChoices = block.kind === 'single' && block.allowNone ? prompts.filter(p => ctx.getPromptGroupId(p) === block.id) : [];
+    const noneSelected = allowNoneChoices.length > 0 && allowNoneChoices.every(p => !p.enabled);
+    const hasConflict = allowNoneChoices.filter(p => p.enabled).length > 1;
+    const noneCard = allowNoneChoices.length > 0
+      ? `<article class="placed-choice placed-choice-none" data-placement-none="${ctx.escapeHtml(block.id)}">${ctx.choiceButton('group', '', '关闭', noneSelected, false, block.id)}${block.id === INPUT_OPTIONS_GROUP ? '<small class="entry-description">不在正文后生成输入选项。</small>' : ''}</article>`
+      : '';
+    const optionCount = (noneCard ? 1 : 0) + prompts.length;
+    const listClass = block.id === INPUT_OPTIONS_GROUP ? 'placement-list input-options-list' : 'placement-list';
+    const listAttr = block.id === INPUT_OPTIONS_GROUP ? ` data-option-count="${optionCount}"` : '';
+    const help = block.id === NSFW_GROUP
+      ? '选择一种模式，切换后自动保存。'
+      : block.id === NSFW_EXTRA
+        ? '各项独立开关，切换模式时保留选择。'
+        : hasConflict
+          ? '当前同时启用了多个选项，点击下方任一项即可恢复单选。'
+          : '';
+    return `<section class="placement-section${nsfwClass}" data-placement-block="${ctx.escapeHtml(block.id)}"><div class="card-title"><h4>${ctx.escapeHtml(label)}</h4>${add}</div>${help?`<p class="nsfw-section-help">${help}</p>`:''}${dedicated}${prompts.length?`<div class="${listClass}"${listAttr}>${noneCard}${prompts.map(renderPlacedPrompt).join('')}</div>`:''}</section>`;
   }
 
   function nsfwSelectionSummary(includeExtras) {
@@ -351,6 +381,7 @@ export function createPlacement(ctx) {
     if(!page)return '';
     let html=ctx.renderSectionHeader(page.label,ctx.state.editorUnlocked?'编辑模式已开启 · 可新增、修改和删除条目':'');
     if (pageId === 'daily') html += ctx.renderNoiseControls();
+    if (pageId === 'custom-settings') html += ctx.renderCustomSettingsTransferCard();
     const blocks=layout.blocks.filter(b=>b.page===pageId&&b.id!=='entry-points'&&!b.hidden).sort((a,b)=>a.order-b.order);
     for(let index=0;index<blocks.length;index++){
       const block=blocks[index];

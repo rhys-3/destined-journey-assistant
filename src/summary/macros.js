@@ -2,7 +2,23 @@ import { tavernContext, helperApi } from '../platform/ambient.js';
 import { IDENTITY_MACRO_SOURCE, captureIdentityValues, identityMacroValue, expandIdentityMacros } from '../platform/identity-macros.js';
 import { captureContext, checkContext } from '../platform/lifecycle.js';
 import { BLOCK_TYPES, BUILTIN_PROMPTS } from './config.js';
-import { ADAPTER_PROMPTS, OUTPUT_CONTRACT, formatInstruction, activeResultFormat } from './archiveDefaults.js';
+import {
+  ADAPTER_PROMPTS,
+  ARCHIVIST_SENSITIVE_CLAUSE,
+  NATIVE_LOCK_TAIL_HINT,
+  OUTPUT_CONTRACT,
+  SUMMARY_INPUT_ESCAPE_MODES,
+  activeResultFormat,
+  deriveSummaryModesFromBlocks,
+  formatInstruction,
+} from './archiveDefaults.js';
+import {
+  encodeLightSeparator,
+  encodeHeavyCodepoint,
+  LIGHT_SEPARATOR_NOTE,
+  HEAVY_ENTITY_NOTE,
+  HEAVY_OUTPUT_REMINDER,
+} from '../preset/input-escape.js';
 import { getActiveWorldbookName } from './worldbook.js';
 import { VARIABLE_WORLD_ENTRIES } from '../preset/definitions.js';
 import { parseRange } from './provenance.js';
@@ -10,8 +26,25 @@ import { normalizeWorldbookEntries } from './utils.js';
 import { WorldInfoContextError } from './errorHandler.js';
 import { getMaterialBindings, readMaterialSelection, selectedWorldInfo } from './worldMaterials.js';
 
+export const SUMMARY_LIGHT_OUTPUT_REMINDER = '[Formatting: Broken bars (¦) inserted between Chinese characters in the escaped materials are reading separators only. Omit every ¦ completely and write normal continuous Chinese in the archive summary, preserving real punctuation and middle dots (·).]';
+
+const ESCAPABLE_MATERIAL_KEYS = Object.freeze([
+  'summary.world_before',
+  'summary.world_after',
+  'summary.persona',
+  'summary.character',
+  'summary.personality',
+  'summary.scenario',
+  'summary.examples',
+  'summary.history',
+  'summary.material',
+]);
+
+const MATERIAL_MACRO_PATTERN = /\{\{summary\.(?:world_before|world_after|persona|character|personality|scenario|examples|history|material)\}\}/i;
+
 export const MACROS = [
   ['summary.output_format', '所选输出格式与结果标签要求'],
+  ['summary.native_lock_tail', '卡原生思维链时的尾部压制指令'],
   ['summary.history', '此前有效的大总结与普通总结'], ['summary.material', '本次带楼层编号的材料'], ['summary.start', '起始楼层'], ['summary.end', '结束楼层'], ['summary.kind', '总结类型'],
   ['summary.world_before', '世界书前置'], ['summary.persona', '用户设定'], ['summary.character', '角色描述'], ['summary.personality', '角色性格'], ['summary.scenario', '场景'], ['summary.world_after', '世界书后置'], ['summary.examples', '对话示例'], ['user', '用户名称'], ['char', '角色名称'],
 ];
@@ -152,24 +185,63 @@ export function expandMacros(text, values, customMacros = []) {
   });
   return resolve(text);
 }
-export async function compilePrompt(params, settings) {
+export async function compilePrompt(params, settings = {}) {
   const resultFormat=activeResultFormat(params.promptBlocks);
-  const values = { ...(params.macroValues ?? await snapshotContext(params, settings)), 'summary.output_format': formatInstruction(resultFormat), 'summary.depth': '' };
-  const expand = text => expandMacros(text, values, settings.customMacros);
+  const { tailMode, lockNativeThinking } = deriveSummaryModesFromBlocks(params.promptBlocks, settings);
+  const inputEscapeMode = SUMMARY_INPUT_ESCAPE_MODES.includes(settings?.inputEscapeMode) ? settings.inputEscapeMode : 'off';
+  const escapeActive = inputEscapeMode === 'light' || inputEscapeMode === 'heavy';
+  const encoder = inputEscapeMode === 'heavy' ? encodeHeavyCodepoint : encodeLightSeparator;
+  const headNote = inputEscapeMode === 'heavy' ? HEAVY_ENTITY_NOTE : LIGHT_SEPARATOR_NOTE;
+  const tailReminder = inputEscapeMode === 'heavy' ? HEAVY_OUTPUT_REMINDER : SUMMARY_LIGHT_OUTPUT_REMINDER;
+
+  const values = {
+    ...(params.macroValues ?? await snapshotContext(params, settings)),
+    'summary.output_format': formatInstruction(resultFormat),
+    'summary.native_lock_tail': lockNativeThinking ? ` ${NATIVE_LOCK_TAIL_HINT}` : '',
+    'summary.depth': '',
+  };
+  const expandValues = { ...values };
+  let anyEscaped = false;
+  if (escapeActive) {
+    for (const key of ESCAPABLE_MATERIAL_KEYS) {
+      if (typeof expandValues[key] !== 'string' || !expandValues[key]) continue;
+      const encoded = encoder(expandValues[key]);
+      if (encoded !== expandValues[key]) {
+        expandValues[key] = encoded;
+        anyEscaped = true;
+      }
+    }
+  }
+  const escapeSensitiveClause = text => {
+    if (!escapeActive || !text || !text.includes(ARCHIVIST_SENSITIVE_CLAUSE)) return text;
+    const encoded = encoder(ARCHIVIST_SENSITIVE_CLAUSE);
+    if (encoded !== ARCHIVIST_SENSITIVE_CLAUSE) anyEscaped = true;
+    return text.split(ARCHIVIST_SENSITIVE_CLAUSE).join(encoded);
+  };
+  const expand = text => escapeSensitiveClause(expandMacros(text, expandValues, settings?.customMacros));
   const messages = [];
-  const add = (content, role = 'system') => { if (content?.trim()) messages.push({ role, content }); };
+  let firstMaterialMessageIndex = -1;
+  const add = (content, role = 'system', isMaterial = false) => {
+    if (!content?.trim()) return;
+    if (isMaterial && firstMaterialMessageIndex < 0) firstMaterialMessageIndex = messages.length;
+    messages.push({ role, content });
+  };
   const adapters = (params.promptBlocks ?? []).filter(block => block.choiceGroup === 'adapter');
-  if (adapters.length && !adapters.some(block => block.enabled && expand(block.content).trim())) add(ADAPTER_PROMPTS.standard);
+  if (adapters.length && !adapters.some(block => block.enabled && expand(block.content).trim())) add(escapeSensitiveClause(ADAPTER_PROMPTS.standard));
   for (const block of params.promptBlocks ?? []) {
     if (!block.enabled) continue;
     if (block.type === BLOCK_TYPES.BUILTIN_GROUP) {
-      if (block.content !== undefined) add(expand(block.content), block.role);
-      else add(BUILTIN_PROMPTS.map(name => values[`summary.${builtinNames[name]}`]).filter(Boolean).join('\n\n'), block.role ?? 'user');
+      if (block.content !== undefined) add(expand(block.content), block.role, true);
+      else add(BUILTIN_PROMPTS.map(name => expandValues[`summary.${builtinNames[name]}`]).filter(Boolean).join('\n\n'), block.role ?? 'user', true);
     } else if (block.type === BLOCK_TYPES.OLD_SUMMARY) {
-      add(`<prior_memory>\n${values['summary.history']}\n</prior_memory>`, block.role);
+      add(`<prior_memory>\n${expandValues['summary.history']}\n</prior_memory>`, block.role, true);
     } else if (block.type === BLOCK_TYPES.CHAT_MESSAGES) {
-      const tag = block.xmlTag || 'source_material'; add(`${expand(block.leadText)}\n<${tag}>\n${values['summary.material']}\n</${tag}>`, block.role);
-    } else add(expand(block.content), block.role);
+      const tag = block.xmlTag || 'source_material';
+      add(`${expand(block.leadText)}\n<${tag}>\n${expandValues['summary.material']}\n</${tag}>`, block.role, true);
+    } else {
+      const isMaterial = MATERIAL_MACRO_PATTERN.test(block.content ?? '');
+      add(expand(block.content), block.role, isMaterial);
+    }
   }
   const appendUser = content => {
     if (!content?.trim()) return;
@@ -178,8 +250,25 @@ export async function compilePrompt(params, settings) {
     else add(content, 'user');
   };
   if(!messages.some(message=>message.role!=='assistant'&&message.content.includes(OUTPUT_CONTRACT)))appendUser(OUTPUT_CONTRACT);
+  if (escapeActive && anyEscaped) {
+    const noteTargetIndex = firstMaterialMessageIndex >= 0
+      ? firstMaterialMessageIndex
+      : messages.findIndex(message => message.role === 'user');
+    if (noteTargetIndex >= 0 && !messages[noteTargetIndex].content.includes(headNote)) {
+      messages[noteTargetIndex].content = `${headNote}\n${messages[noteTargetIndex].content}`;
+    }
+    if (!messages.some(message => message.role !== 'assistant' && message.content.includes(tailReminder))) {
+      appendUser(tailReminder);
+    }
+  }
   const prefill = messages.at(-1)?.role === 'assistant' ? messages.at(-1).content : '';
   const orderedPrompts = messages;
-  return { orderedPrompts, prefill, resultFormat, macroValues: values };
+  return {
+    orderedPrompts,
+    prefill,
+    resultFormat,
+    macroValues: values,
+    transport: { tailMode, lockNativeThinking, inputEscapeMode },
+  };
 }
 export const generationApi = () => helperApi('generateRaw') ?? (typeof window !== 'undefined' ? window.generateRaw ?? window.parent?.generateRaw : undefined);

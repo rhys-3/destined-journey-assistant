@@ -1,7 +1,7 @@
 import { DEFAULT_SETTINGS, BLOCK_TYPES } from './config.js';
-import { CHOICE_GROUP_LABELS } from './archiveDefaults.js';
+import { CHOICE_GROUP_LABELS, SUMMARY_TAIL_MODES, SUMMARY_INPUT_ESCAPE_MODES } from './archiveDefaults.js';
 
-const booleans = ['enabled','streamGeneration','includeOldSummary','autoTriggerConfirm','autoHideSummarizedFloors','excludeHtmlComments','autoMegaSummary','parallelBatches'];
+const booleans = ['enabled','streamGeneration','lockNativeThinking','includeOldSummary','autoTriggerConfirm','autoHideSummarizedFloors','excludeHtmlComments','autoMegaSummary','parallelBatches'];
 const strings = ['customApiUrl','customApiModel','customApiSource','userPrefix','assistantPrefix'];
 function demand(value, message) { if(!value) throw new Error(message); }
 export function summarySnapshot(input) {
@@ -15,12 +15,15 @@ export function summarySnapshot(input) {
   for (const key of booleans) { demand(typeof value[key] === 'boolean', `总结参数 ${key} 必须是开关`); out[key]=value[key]; }
   for (const key of strings) { demand(typeof value[key] === 'string', `总结参数 ${key} 必须是文本`); out[key]=value[key]; }
   demand(['tavern','custom'].includes(value.apiMode), '总结 API 模式无效'); out.apiMode=value.apiMode;
+  demand(SUMMARY_TAIL_MODES.includes(value.tailMode), '总结发送方式无效'); out.tailMode=value.tailMode;
+  demand(SUMMARY_INPUT_ESCAPE_MODES.includes(value.inputEscapeMode), '总结输入转义档位无效'); out.inputEscapeMode=value.inputEscapeMode;
   for (const key of ['triggerFloorCount','keepFloorCount','batchFloorCount','megaTriggerCount','megaBatchCount']) {
     demand(Number.isInteger(value[key]) && value[key]>=1 && value[key]<=999, '总结楼层数须为 1—999 的整数'); out[key]=value[key];
   }
   demand(out.keepFloorCount < out.triggerFloorCount, '保留楼层数须小于触发楼层数');
   demand(out.megaBatchCount >= 2 && out.megaBatchCount < out.megaTriggerCount, '大总结合并条数须至少为 2，且小于触发条数');
   out.promptVersion = DEFAULT_SETTINGS.promptVersion;
+  out.promptRevision = DEFAULT_SETTINGS.promptRevision;
   demand(Array.isArray(value.customMacros), '自定义宏必须是列表');
   const macroNames = new Set();
   out.customMacros = value.customMacros.map(macro => {

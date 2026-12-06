@@ -7,8 +7,22 @@ import { summarySnapshot } from '../src/summary/settingsSchema.js';
 import { writePresetStore, patchSummaryStore } from '../src/platform/store.js';
 import { configureRuntime, captureContext, checkContext, contextKey, invalidate, runAction, isBusy, setRuntimeEnabled } from '../src/platform/lifecycle.js';
 import { loadSettings, saveSettings, getSettings, updateSettings, getKeyForUrl, migrateOldSettings } from '../src/summary/storage.js';
-import { ADAPTER_PROMPTS, PREVIOUS_ARCHIVE_PROMPTS, PREVIOUS_COMPACT_PROMPTS, PREVIOUS_V4_PROMPTS, THINKING_TEMPLATES, PREFILLS, buildArchivePromptBlocks, optionBlocks, activeResultFormat } from '../src/summary/archiveDefaults.js';
-import { PRESET_PROMPTS } from '../src/summary/presetDefaults.js';
+import {
+  ADAPTER_PROMPTS,
+  ARCHIVIST_SENSITIVE_CLAUSE,
+  THINKING_TEMPLATES,
+  PREFILLS,
+  PROMPT_REVISION,
+  PROMPT_VERSION,
+  buildArchivePromptBlocks,
+  deriveSummaryModesFromBlocks,
+  optionBlocks,
+  activeResultFormat,
+  syncBlocksToSummaryModes,
+} from '../src/summary/archiveDefaults.js';
+import { summaryRequestMessage } from '../src/summary/errorHandler.js';
+import { LIGHT_SEPARATOR_NOTE, HEAVY_ENTITY_NOTE, HEAVY_OUTPUT_REMINDER } from '../src/preset/input-escape.js';
+import { SUMMARY_LIGHT_OUTPUT_REMINDER } from '../src/summary/macros.js';
 import { readPromptFile } from '../src/summary/ui/promptTools.js';
 import { deleteBoundSummaryBook, getManagedSummaryBookNames } from '../src/summary/worldbook.js';
 import { computeSummaryPlan, computeSummaryPlans, computeSummaryPreview, shouldAutoTrigger, executeSummary, finalizeMegaSummarySave, regenerateAndReplaceEntry, startSummaryProcess, startCustomRangeSummaryProcess, skipPendingTask } from '../src/summary/summary.js';
@@ -642,7 +656,7 @@ test('legacy SPreset fixture documents the compatible memory, reference and runt
 
 test('native prompt entries send their enabled roles and combine world and character material', async () => {
   for (const key of ['promptBlocks','megaPromptBlocks']) {
-    assert.equal(DEFAULT_SETTINGS[key].length,14);
+    assert.equal(DEFAULT_SETTINGS[key].length,15);
     const values=Object.fromEntries(['world_before','persona','character','personality','scenario','world_after','history','material'].map(name=>['summary.'+name,'DATA_'+name]));
     const compiled=await compilePrompt({promptBlocks:DEFAULT_SETTINGS[key],macroValues:values},DEFAULT_SETTINGS);
     assert.deepEqual(compiled.orderedPrompts.map(message=>message.role),['system','user','user','user','user','user','user','user']);
@@ -669,7 +683,7 @@ test('format entries change sent rules and edited formats use custom validation'
 });
 
 test('planning and tail entries are independently selectable and parse the actual assistant prefill',async()=>{
-  for(const thinkingTemplate of ['off','brief','plan'])for(const prefillTemplate of ['off','result','plan','gemini']){
+  for(const thinkingTemplate of ['off','brief','plan'])for(const prefillTemplate of ['off','result','plan','gemini','tool']){
     const settings={...DEFAULT_SETTINGS,promptBlocks:buildArchivePromptBlocks(false,{thinkingTemplate,prefillTemplate})};
     const compiled=await compilePrompt({promptBlocks:settings.promptBlocks,macroValues:{}},settings);
     assert.equal(compiled.orderedPrompts.filter(message=>message.role==='system').length,1);
@@ -695,77 +709,196 @@ test('worldbook material includes only before and after context, excluding all d
   assert.equal(scanData?.trigger,'normal');for(const key of ['personaDescription','characterDescription','characterPersonality','characterDepthPrompt','scenario','creatorNotes'])assert.equal(scanData[key],'');
 });
 
-test('old prompt settings migrate to selectable entries while preserving edited lists and roles',()=>{
-  const raw={...structuredClone(DEFAULT_SETTINGS),...structuredClone(PREVIOUS_ARCHIVE_PROMPTS),promptVersion:2,resultFormat:'free'};
-  const migrated=migrateOldSettings(structuredClone(raw));assert.equal(migrated.promptVersion,5);assert.deepEqual(migrated.promptBlocks,DEFAULT_SETTINGS.promptBlocks);
-  assert.deepEqual(migrateOldSettings({...summarySnapshot(raw),promptVersion:2}).promptBlocks,DEFAULT_SETTINGS.promptBlocks);
-  raw.promptBlocks[1].content='用户自己写的格式';raw.promptBlocks[1].role='assistant';raw.resultFormat='archive';
-  const custom=migrateOldSettings(structuredClone(raw));assert.deepEqual(custom.promptBlocks.slice(0,raw.promptBlocks.length),raw.promptBlocks);assert.equal(activeResultFormat(custom.promptBlocks),'archive');assert.deepEqual(migrateOldSettings(structuredClone(custom)),custom);
-  const compact=migrateOldSettings({...structuredClone(PREVIOUS_COMPACT_PROMPTS),promptVersion:3,resultFormat:'archive',prefillTemplate:'result',thinkingTemplate:'brief',includeDepthWorldbook:true,noTransTag:true});
-  assert.equal(compact.promptBlocks.length,14);assert.equal(activeResultFormat(compact.promptBlocks),'archive');assert(compact.promptBlocks.find(block=>block.id==='tail_prefill').enabled);assert(!compact.promptBlocks.find(block=>block.id==='tail_instruction').enabled);
-  for(const key of ['resultFormat','thinkingTemplate','prefillTemplate','includeDepthWorldbook','noTransTag'])assert(!Object.hasOwn(compact,key));
-});
-
-test('V4 defaults upgrade while format, planning and tail selections migrate independently', () => {
-  const stock = migrateOldSettings({ promptVersion: 4, ...structuredClone(PREVIOUS_V4_PROMPTS) });
-  assert.deepEqual(stock.promptBlocks, DEFAULT_SETTINGS.promptBlocks);
-  assert.deepEqual(stock.megaPromptBlocks, DEFAULT_SETTINGS.megaPromptBlocks);
-  for (const [format, check, prefill, planId, tailId] of [
-    ['archive', null, null, undefined, 'tail_instruction'],
-    ['free', 'check_brief', PREFILLS.result, 'check_brief', 'tail_prefill'],
-    ['legacy', 'check_destined', '<archive_check>核对完成。</archive_check>\n<summary_result>\n', 'plan_structured', 'tail_prefill_plan'],
+test('older prompt versions or stale revisions adopt current bundled prompts without legacy compatibility', () => {
+  for (const stale of [
+    { promptVersion: undefined, jailbreakPrompt: '旧身份', summaryInstruction: '旧输出要求' },
+    { promptVersion: 2, promptBlocks: [{ id: 'old', type: 'prompt', name: '旧块', enabled: true, role: 'user', content: '旧版自定义' }], resultFormat: 'free', includeDepthWorldbook: true, noTransTag: true },
+    { promptVersion: 4, promptBlocks: [{ id: 'old4', type: 'prompt', name: 'V4块', enabled: true, role: 'user', content: 'V4内容' }] },
+    { promptVersion: 5, promptBlocks: [{ id: 'old5', type: 'prompt', name: 'V5块', enabled: true, role: 'user', content: 'V5内容' }] },
+    { promptVersion: PROMPT_VERSION, promptRevision: 'stale-revision', promptBlocks: [{ id: 'oldrev', type: 'prompt', name: '旧修订', enabled: true, role: 'user', content: '旧修订内容' }] },
   ]) {
-    const promptBlocks = structuredClone(PREVIOUS_V4_PROMPTS.promptBlocks);
-    for (const block of promptBlocks) {
-      if (block.choiceGroup === 'format') block.enabled = block.id === `format_${format}`;
-      if (block.choiceGroup === 'check') block.enabled = block.id === check;
-      if (block.choiceGroup === 'tail') block.enabled = block.id === (prefill ? 'tail_prefill' : 'tail_instruction');
-      if (block.id === 'tail_prefill' && prefill) block.content = prefill;
+    const migrated = summarySnapshot(migrateOldSettings({
+      ...stale,
+      triggerFloorCount: 45,
+      keepFloorCount: 12,
+      excludeTags: ['custom_tag'],
+      inputEscapeMode: 'light',
+    }));
+    assert.equal(migrated.promptVersion, PROMPT_VERSION);
+    assert.equal(migrated.promptRevision, PROMPT_REVISION);
+    assert.deepEqual(migrated.promptBlocks, DEFAULT_SETTINGS.promptBlocks);
+    assert.deepEqual(migrated.megaPromptBlocks, DEFAULT_SETTINGS.megaPromptBlocks);
+    assert.equal(migrated.triggerFloorCount, 45);
+    assert.equal(migrated.keepFloorCount, 12);
+    assert.deepEqual(migrated.excludeTags, ['custom_tag']);
+    assert.equal(migrated.inputEscapeMode, 'light');
+    for (const key of ['jailbreakPrompt', 'summaryInstruction', 'resultFormat', 'thinkingTemplate', 'prefillTemplate', 'includeDepthWorldbook', 'noTransTag']) {
+      assert(!Object.hasOwn(migrated, key));
     }
-    const migrated = summarySnapshot(migrateOldSettings({ promptVersion: 4, promptBlocks }));
-    const enabled = group => migrated.promptBlocks.find(block => block.choiceGroup === group && block.enabled)?.id;
-    assert.equal(activeResultFormat(migrated.promptBlocks), format);
-    assert.equal(enabled('adapter'), 'jailbreak');
-    assert.equal(enabled('plan'), planId);
-    assert.equal(enabled('tail'), tailId);
   }
+
+  // Valid mode preferences are preserved and synced onto the fresh bundled prompts.
+  const withModes = summarySnapshot(migrateOldSettings({
+    promptVersion: 5,
+    tailMode: 'tool',
+    lockNativeThinking: true,
+    inputEscapeMode: 'heavy',
+    promptBlocks: [{ id: 'stale', type: 'prompt', name: '旧块', enabled: true, role: 'user', content: '旧内容' }],
+  }));
+  assert.equal(withModes.tailMode, 'tool');
+  assert.equal(withModes.lockNativeThinking, true);
+  assert.equal(withModes.inputEscapeMode, 'heavy');
+  assert.equal(withModes.promptBlocks.find(b => b.id === 'jailbreak_gemini')?.enabled, true);
+  assert.equal(withModes.promptBlocks.find(b => b.id === 'tail_tool')?.enabled, true);
+  assert.equal(withModes.megaPromptBlocks.find(b => b.id === 'mega_jailbreak_gemini')?.enabled, true);
+  assert.equal(withModes.megaPromptBlocks.find(b => b.id === 'tail_tool')?.enabled, true);
 });
 
-test('V4 edited lists keep ordering, custom content and roles through V5', async () => {
-  const promptBlocks = structuredClone(PREVIOUS_V4_PROMPTS.promptBlocks);
-  promptBlocks[0].content += '\n{{summary.depth}}';
-  promptBlocks[0].role = 'user';
-  promptBlocks[1].enabled = false;
-  promptBlocks.splice(1, 0, promptBlocks.pop(), { id: 'custom-history', type: 'old_summary', role: 'user', enabled: true, name: '自定义来源' });
-  const migrated = summarySnapshot(migrateOldSettings({ promptVersion: 4, promptBlocks: structuredClone(promptBlocks) }));
+test('edits within the current prompt version and revision are preserved across reloads', async () => {
+  const promptBlocks = structuredClone(DEFAULT_SETTINGS.promptBlocks);
+  const rules = promptBlocks.find(b => b.id === 'summary_rules');
+  rules.content = '当前版本内用户自定义归档规则';
+  promptBlocks.push({ id: 'custom_note', type: 'prompt', name: '附加提示', enabled: true, role: 'user', content: '补充说明' });
+  const raw = { ...structuredClone(DEFAULT_SETTINGS), promptBlocks };
+  const migrated = summarySnapshot(migrateOldSettings(structuredClone(raw)));
   assert.deepEqual(migrated.promptBlocks, promptBlocks);
   assert.deepEqual(migrateOldSettings(structuredClone(migrated)), migrated);
-  const compiled = await compilePrompt({ promptBlocks, macroValues: {} }, migrated);
-  assert.equal(compiled.orderedPrompts[0].role, 'user');
-  assert.match(compiled.orderedPrompts[0].content, /你是独立的第三方剧情档案员/);
+  const compiled = await compilePrompt({ promptBlocks: migrated.promptBlocks, macroValues: {} }, migrated);
+  assert(compiled.orderedPrompts.some(m => m.content === '当前版本内用户自定义归档规则'));
+  assert(compiled.orderedPrompts.some(m => m.content === '补充说明'));
 });
 
-test('V1 through V5 prompt files update only the prompt lists and custom macros', () => {
-  const settings = { ...DEFAULT_SETTINGS, excludeTags: [], triggerFloorCount: 42 };
+test('readPromptFile accepts only the current prompt version and revision, rejecting legacy files', () => {
+  const settings = { ...DEFAULT_SETTINGS, excludeTags: [], triggerFloorCount: 42, inputEscapeMode: 'light' };
   const format = 'destined-summary-prompts';
-  const sources = [PRESET_PROMPTS, PREVIOUS_ARCHIVE_PROMPTS, PREVIOUS_COMPACT_PROMPTS, PREVIOUS_V4_PROMPTS, DEFAULT_SETTINGS];
-  for (const [index, source] of sources.entries()) {
-    const raw = {
-      ...source, format, version: index + 1, triggerFloorCount: 100, excludeTags: ['custom'],
-      customMacros: [{ name: 'example', content: '示例' }], customApiKey: 'ignored',
-    };
-    const data = readPromptFile(raw, settings);
-    assert.equal(data.promptVersion, 5);
-    assert.deepEqual(data.promptBlocks, DEFAULT_SETTINGS.promptBlocks);
-    assert.deepEqual(data.megaPromptBlocks, DEFAULT_SETTINGS.megaPromptBlocks);
-    assert.deepEqual(data.customMacros, raw.customMacros);
-    assert.equal(data.triggerFloorCount, 42);
-    assert.deepEqual(data.excludeTags, []);
-    assert(!Object.hasOwn(data, 'customApiKey'));
+  const customBlocks = syncBlocksToSummaryModes(DEFAULT_SETTINGS.promptBlocks, { tailMode: 'tool', lockNativeThinking: true });
+  const data = readPromptFile({
+    format,
+    version: PROMPT_VERSION,
+    revision: PROMPT_REVISION,
+    promptBlocks: customBlocks,
+    megaPromptBlocks: DEFAULT_SETTINGS.megaPromptBlocks,
+    customMacros: [{ name: 'example', content: '示例' }],
+    triggerFloorCount: 100,
+    excludeTags: ['custom'],
+    customApiKey: 'ignored',
+  }, settings);
+  assert.equal(data.promptVersion, PROMPT_VERSION);
+  assert.equal(data.promptRevision, PROMPT_REVISION);
+  assert.deepEqual(data.promptBlocks, customBlocks);
+  assert.deepEqual(data.customMacros, [{ name: 'example', content: '示例' }]);
+  assert.equal(data.tailMode, 'tool');
+  assert.equal(data.lockNativeThinking, true);
+  assert.equal(data.triggerFloorCount, 42);
+  assert.equal(data.inputEscapeMode, 'light');
+  assert.deepEqual(data.excludeTags, []);
+  assert(!Object.hasOwn(data, 'customApiKey'));
+
+  for (const bad of [
+    { format, version: 1, summaryInstruction: 'V1 旧文件' },
+    { format, version: 5, promptBlocks: DEFAULT_SETTINGS.promptBlocks },
+    { format, version: PROMPT_VERSION + 1, promptBlocks: DEFAULT_SETTINGS.promptBlocks },
+    { format, version: PROMPT_VERSION, revision: 'outdated-rev', promptBlocks: DEFAULT_SETTINGS.promptBlocks },
+  ]) {
+    assert.throws(() => readPromptFile(bad, settings), /不再兼容旧版提示词/);
   }
-  assert.throws(() => readPromptFile({ format, version: 6 }, settings), /不支持/);
-  const legacy = readPromptFile({ format, summaryInstruction: 'V1 独立末尾条目' }, settings);
-  assert.equal(legacy.promptBlocks.at(-1).content, 'V1 独立末尾条目');
+});
+
+test('summarySnapshot validates tailMode, lockNativeThinking, and inputEscapeMode strictly', () => {
+  for (const tailMode of ['no-prefill', 'prefill', 'tool']) {
+    for (const lockNativeThinking of [false, true]) {
+      for (const inputEscapeMode of ['off', 'light', 'heavy']) {
+        const snap = summarySnapshot({ tailMode, lockNativeThinking, inputEscapeMode });
+        assert.equal(snap.tailMode, tailMode);
+        assert.equal(snap.lockNativeThinking, lockNativeThinking);
+        assert.equal(snap.inputEscapeMode, inputEscapeMode);
+      }
+    }
+  }
+  assert.throws(() => summarySnapshot({ tailMode: 'tool-split' }), /发送方式无效/);
+  assert.throws(() => summarySnapshot({ inputEscapeMode: 'image' }), /输入转义档位无效/);
+  assert.throws(() => summarySnapshot({ lockNativeThinking: 'yes' }), /lockNativeThinking/);
+});
+
+test('syncBlocksToSummaryModes and deriveSummaryModesFromBlocks keep normal and mega blocks consistent', () => {
+  const base = buildArchivePromptBlocks(false);
+  const prefillWithPlan = syncBlocksToSummaryModes(base, { tailMode: 'prefill', lockNativeThinking: true });
+  assert.equal(prefillWithPlan.find(b => b.id === 'jailbreak_gemini').enabled, true);
+  assert.equal(prefillWithPlan.find(b => b.id === 'tail_prefill_plan').enabled, true);
+  assert.deepEqual(deriveSummaryModesFromBlocks(prefillWithPlan), { tailMode: 'prefill', lockNativeThinking: true });
+
+  const withoutPlan = base.map(b => b.id === 'plan_structured' ? { ...b, enabled: false } : b);
+  const prefillDirect = syncBlocksToSummaryModes(withoutPlan, { tailMode: 'prefill', lockNativeThinking: false });
+  assert.equal(prefillDirect.find(b => b.id === 'tail_prefill').enabled, true);
+  assert.equal(prefillDirect.find(b => b.id === 'tail_prefill_plan').enabled, false);
+
+  const megaTool = syncBlocksToSummaryModes(buildArchivePromptBlocks(true), { tailMode: 'tool', lockNativeThinking: true });
+  assert.equal(megaTool.find(b => b.id === 'mega_jailbreak_gemini').enabled, true);
+  assert.equal(megaTool.find(b => b.id === 'tail_tool').enabled, true);
+  assert.deepEqual(deriveSummaryModesFromBlocks(megaTool), { tailMode: 'tool', lockNativeThinking: true });
+});
+
+test('summary input escape encodes sensitive materials and policy clause while preserving XML tags, rules, and prefill', async () => {
+  const macroValues = {
+    'summary.world_before': '红月帝国的古老法典与艾琳·雪岚',
+    'summary.persona': '玩家人设：年轻剑士',
+    'summary.character': '角色档案：黑衣骑士',
+    'summary.personality': '冷峻克制',
+    'summary.scenario': '雨夜酒馆',
+    'summary.world_after': '后置背景资料',
+    'summary.examples': '',
+    'summary.history': '[总结0-9楼]\n两人曾约定在北门相见。',
+    'summary.material': '[第 10 楼 · AI 正文（实际剧情）]\n骑士在雨夜酒馆递出密信，HP: 85。',
+  };
+  const prefillBlocks = syncBlocksToSummaryModes(buildArchivePromptBlocks(false), { tailMode: 'prefill', lockNativeThinking: true });
+
+  // Light escape
+  const light = await compilePrompt(
+    { promptBlocks: prefillBlocks, macroValues: structuredClone(macroValues) },
+    { ...DEFAULT_SETTINGS, tailMode: 'prefill', lockNativeThinking: true, inputEscapeMode: 'light' },
+  );
+  assert.equal(light.macroValues['summary.material'], macroValues['summary.material']);
+  const lightSystem = light.orderedPrompts[0].content;
+  assert.ok(lightSystem.includes('<native_reasoning>'));
+  assert.ok(!lightSystem.includes(ARCHIVIST_SENSITIVE_CLAUSE));
+  assert.ok(lightSystem.includes('色¦情¦细¦节'));
+  const lightWorld = light.orderedPrompts.find(m => m.content.includes('<world_before>')).content;
+  assert.ok(lightWorld.startsWith(LIGHT_SEPARATOR_NOTE));
+  assert.ok(lightWorld.includes('红¦月¦帝¦国'));
+  assert.ok(lightWorld.includes('艾¦琳·雪¦岚'));
+  assert.ok(lightWorld.includes('<world_before>'));
+  const lightMat = light.orderedPrompts.find(m => m.content.startsWith('<source_material>')).content;
+  assert.ok(lightMat.includes('密¦信'));
+  assert.ok(lightMat.includes('HP: 85'));
+  // Rules, format, plan, and trailing assistant prefill stay plain text; reminder sits on last user message.
+  const lightFormat = light.orderedPrompts.find(m => m.content.includes('【信息变动】')).content;
+  assert.ok(!lightFormat.includes('信¦息¦变¦动'));
+  assert.equal(light.orderedPrompts.at(-1).role, 'assistant');
+  assert.equal(light.orderedPrompts.at(-1).content, PREFILLS.plan);
+  const lastLightUser = light.orderedPrompts.findLast(m => m.role === 'user').content;
+  assert.ok(lastLightUser.includes(SUMMARY_LIGHT_OUTPUT_REMINDER));
+
+  // Heavy escape
+  const toolBlocks = syncBlocksToSummaryModes(buildArchivePromptBlocks(false), { tailMode: 'tool', lockNativeThinking: true });
+  const heavy = await compilePrompt(
+    { promptBlocks: toolBlocks, macroValues: structuredClone(macroValues) },
+    { ...DEFAULT_SETTINGS, tailMode: 'tool', lockNativeThinking: true, inputEscapeMode: 'heavy' },
+  );
+  assert.ok(!heavy.orderedPrompts[0].content.includes('色情细节'));
+  assert.ok(heavy.orderedPrompts[0].content.includes('&#x8272;'));
+  const heavyWorld = heavy.orderedPrompts.find(m => m.content.includes('<world_before>')).content;
+  assert.ok(heavyWorld.startsWith(HEAVY_ENTITY_NOTE));
+  assert.ok(!heavyWorld.includes('红月帝国'));
+  assert.ok(heavyWorld.includes('&#x7ea2;'));
+  const heavyMat = heavy.orderedPrompts.find(m => m.content.startsWith('<source_material>')).content;
+  assert.ok(!heavyMat.includes('雨夜酒馆'));
+  assert.ok(heavyMat.includes('HP: 85'));
+  const heavyTail = heavy.orderedPrompts.at(-1).content;
+  assert.ok(heavyTail.includes('Native reasoning is the single word "Ready"'));
+  assert.ok(heavyTail.includes(HEAVY_OUTPUT_REMINDER));
+
+  // Tool mode 524 hint explains single-call buffering.
+  assert.match(summaryRequestMessage(Object.assign(new Error('524'), { status: 524 }), true, 'tool'), /一次工具调用/);
 });
 
 test('choice groups allow a single enabled entry and adapter blocks insist on an active head', async () => {
@@ -784,22 +917,6 @@ test('choice groups allow a single enabled entry and adapter blocks insist on an
   assert.deepEqual(request.orderedPrompts[0], { role: 'system', content: ADAPTER_PROMPTS.gemini });
   assert.equal(request.prefill, '');
   assert.match(request.orderedPrompts.at(-1).content, /Native reasoning is the single word "Ready"/);
-});
-
-test('legacy individual prompt fields retain the custom output instruction and its role', () => {
-  const migrated=migrateOldSettings({jailbreakPrompt:'自定义身份',summaryRulesPrompt:'自定义记录规则',summaryInstruction:'保留这段原来的输出要求',summaryInstructionRole:'assistant'});
-  assert.equal(migrated.promptBlocks.find(block=>block.id==='jailbreak').content,'自定义身份');
-  assert.equal(migrated.promptBlocks.find(block=>block.id==='summary_rules').content,'自定义记录规则');
-  const tail=migrated.promptBlocks.find(block=>block.id==='summary_instruction');
-  assert.equal(tail.content,'保留这段原来的输出要求');assert.equal(tail.role,'assistant');
-  assert.deepEqual(migrateOldSettings(structuredClone(migrated)),migrated);
-});
-
-test('legacy dynamic material entries become editable macro prompts without losing their source',async()=>{
-  const raw={promptVersion:3,promptBlocks:[{id:'old',name:'旧记忆',enabled:true,type:'old_summary',role:'assistant'},{id:'source',name:'来源',enabled:true,type:'chat_messages',role:'user',leadText:'只看本次',xmlTag:'old_tag'},{id:'world',name:'背景',type:'builtin_group',enabled:true}]};
-  const migrated=migrateOldSettings(raw);assert(migrated.promptBlocks.every(block=>block.type==='prompt'));
-  assert.equal(migrated.promptBlocks[0].role,'assistant');assert(migrated.promptBlocks[0].content.includes('{{summary.history}}'));assert(migrated.promptBlocks[1].content.includes('<old_tag>'));assert(migrated.promptBlocks[1].content.startsWith('只看本次'));assert(migrated.promptBlocks[2].content.includes('{{summary.character}}'));
-  migrated.promptBlocks[0].content='编辑后的自定义记忆条目';const compiled=await compilePrompt({promptBlocks:migrated.promptBlocks,macroValues:{}},DEFAULT_SETTINGS);assert.equal(compiled.orderedPrompts[0].content,'编辑后的自定义记忆条目');
 });
 
 test('explicit binding accepts every existing worldbook and preserves unrelated entries and global books', async () => {

@@ -137,7 +137,8 @@ export function createPromptEditor(ctx) {
         }
       }
       if ((ctx.MODEL_IDS.has(editor.id) || groupId === 'variable-mode') && (changed.includes('enabled') || changed.includes('included'))) throw new Error('模型和变量模式请通过对应的联动选项切换。');
-      if (editor.id && groupId && changed.includes('enabled') && !draft.enabled) throw new Error('互斥组选项请通过选择另一项关闭。');
+      const groupAllowNone = Boolean(groupId && ctx.authorLayout(latest).blocks.find(b => b.id === groupId)?.allowNone);
+      if (editor.id && groupId && !groupAllowNone && changed.includes('enabled') && !draft.enabled) throw new Error('互斥组选项请通过选择另一项关闭。');
       if (groupId && changed.includes('included') && ctx.authorDependency(findEditorPrompt(latest,editor.id))) throw new Error('互斥组条目需要保留在发送列表中。');
       const id = editor.id || ctx.createPromptId();
       const maxOrdinal = latest.prompts.length + (live?.included ? 0 : 1);
@@ -202,7 +203,8 @@ export function createPromptEditor(ctx) {
     const placeholder = ctx.PLACEHOLDER_IDS.has(editor.id);
     const system = ctx.SYSTEM_PROMPT_IDS.has(editor.id);
     const group = ctx.getPromptGroupId(findEditorPrompt(ctx.state.preset, editor.id));
-    const enabledLocked = locked || required || linked || (group && editor.base.enabled);
+    const groupAllowNone = Boolean(group && ctx.authorLayout().blocks.find(b => b.id === group)?.allowNone);
+    const enabledLocked = locked || required || linked || (group && !groupAllowNone && editor.base.enabled);
     return `<div class="editor-layer prompt-editor-layer"><article class="prompt-editor" role="dialog" aria-modal="true" aria-labelledby="prompt-editor-title">
       <header class="prompt-editor-head"><div><span class="eyebrow">PRESET EDITOR</span><h3 id="prompt-editor-title">${editor.id ? ctx.escapeHtml(editor.base.name) : '新建预设条目'}</h3><p>${locked ? '只读 · 可以选择、复制完整内容' : '编辑中 · 保存后同步到酒馆'}${editor.dirty ? ' · 有未保存修改' : ''}</p></div><button type="button" class="icon-button" data-action="prompt-close" aria-label="关闭条目编辑器" ${editor.saving ? 'disabled' : ''}>×</button></header>
       <div class="prompt-editor-body">

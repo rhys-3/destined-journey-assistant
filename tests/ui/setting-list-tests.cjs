@@ -102,11 +102,30 @@ module.exports = async (cdp, evaluate) => {
   await run('window.beforeBookChange=window.getGlobalWorldbookNames;window.bookSafeEdit=ui.setGlobalPreference("世界书绑定更新不丢失编辑");window.getGlobalWorldbookNames=()=>["新绑定的总结书"];ui.reconcilePreset("世界书更新");await bookSafeEdit;window.getGlobalWorldbookNames=beforeBookChange;');
   await check('世界书绑定变化不会清空设定编辑','vars.managed_values.global_settings[0].text==="世界书绑定更新不丢失编辑"');
   await run('await ui.applyConfiguration(listConfiguration);ui.state.activeTab="custom-settings";ui.render();');
+  await check('自定义设定页显示导入与导出卡片','!!ui.shadow.querySelector("[data-setting-transfer]")&&!!ui.shadow.querySelector("[data-action=setting-export]")&&!!ui.shadow.querySelector("[data-action=setting-import]")');
+  await run('window.exportedCustomSettings=ui.exportCustomSettings();');
+  await check('导出自定义设定生成白名单 JSON 并保留开关与顺序','exportedCustomSettings&&exportedCustomSettings.format==="destined-custom-settings"&&exportedCustomSettings.version===1&&exportedCustomSettings.global_settings.length===vars.managed_values.global_settings.filter(r=>r.text.trim()).length&&exportedCustomSettings.global_settings[2].enabled===false');
+  await run('window.beforeTransferTest=JSON.stringify(vars.managed_values);window.transferImportTask=ui.importCustomSettingsData({format:"destined-custom-settings",version:1,global_settings:[{text:"从备份覆盖的全局设定",enabled:true},{text:"停用的备份全局",enabled:false}],user_additional_settings:[{text:"从备份覆盖的用户附加",enabled:true}]});');
+  await pause(40);
+  await check('导入弹出包含预览与覆盖/合并按钮的确认框','!!ui.shadow.querySelector(".dj-dialog")&&ui.shadow.querySelector(".dj-dialog-message").textContent.includes("从备份覆盖的全局设定")&&ui.shadow.querySelectorAll(".dj-dialog-actions button").length===3');
+  await click('.dj-dialog-actions button:first-child');
+  await run('await transferImportTask;await ui.settle();');
+  await check('覆盖导入同时更新两类列表并显示撤销按钮','vars.managed_values.global_settings.length===2&&vars.managed_values.global_settings[0].text==="从备份覆盖的全局设定"&&vars.managed_values.global_settings[1].enabled===false&&vars.managed_values.user_additional_settings.length===1&&!!ui.shadow.querySelector("[data-action=setting-import-undo]")');
+  await run('window.presetImportTask=ui.importCustomSettingsData({prompts:[],extensions:{tavern_helper:{scripts:[{id:"3a01f9c2-f6e8-4754-ad75-347741051662",data:{managed_values:{global_settings:[{id:"x1",text:"从备份覆盖的全局设定",enabled:true},{id:"x2",text:"来自旧预设的新全局",enabled:true}],user_additional_settings:[{id:"y1",text:"来自旧预设的用户附加",enabled:true}]}}}]}}});');
+  await pause(40);
+  await check('导入旧预设 JSON 自动提取并展示来源','ui.shadow.querySelector(".dj-dialog-message").textContent.includes("旧版预设 JSON 文件")');
+  await click('.dj-dialog-actions button:nth-child(2)');
+  await run('await presetImportTask;await ui.settle();');
+  await check('追加合并自动去重并保留原有条目','vars.managed_values.global_settings.length===3&&vars.managed_values.global_settings[2].text==="来自旧预设的新全局"&&vars.managed_values.user_additional_settings.length===2&&vars.managed_values.user_additional_settings[1].text==="来自旧预设的用户附加"');
+  await click('[data-action="setting-import-undo"]');
+  await run('await ui.settle();');
+  await check('撤销上次导入恢复至合并前状态','vars.managed_values.global_settings.length===2&&vars.managed_values.user_additional_settings.length===1');
+  await run('await ui.applyConfiguration(listConfiguration);ui.state.activeTab="custom-settings";ui.render();');
   for(const theme of ['midnight','forest','ember','parchment']){
     await run('ui.state.activeTab="settings";ui.render();const t=ui.shadow.querySelector("[data-action=ui-theme]");t.value='+JSON.stringify(theme)+';t.dispatchEvent(new Event("change",{bubbles:true}));ui.state.activeTab="custom-settings";ui.render();');
     for(const [width,height] of [[1280,960],[390,844],[320,640],[390,360]]){
       await size(width,height);
-      const bounds=await run('const r=ui.shadow,p=r.querySelector(".panel").getBoundingClientRect();return{overflow:[...r.querySelectorAll(".content,.setting-list,.setting-row,.setting-row-actions")].filter(n=>n.scrollWidth>n.clientWidth+1).map(n=>n.className),outside:p.left<0||p.top<0||p.right>innerWidth+1||p.bottom>innerHeight+1};');
+      const bounds=await run('const r=ui.shadow,p=r.querySelector(".panel").getBoundingClientRect();return{overflow:[...r.querySelectorAll(".content,.setting-transfer-card,.setting-transfer-actions,.setting-list,.setting-row,.setting-row-actions")].filter(n=>n.scrollWidth>n.clientWidth+1).map(n=>n.className),outside:p.left<0||p.top<0||p.right>innerWidth+1||p.bottom>innerHeight+1};');
       assert(!bounds.outside&&!bounds.overflow.length,JSON.stringify({theme,width,height,bounds}));
       await run('ui.shadow.querySelector(".content").scrollTop=0;');
       const shot=await cdp('Page.captureScreenshot',{format:'png'});
