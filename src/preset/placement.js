@@ -56,18 +56,27 @@ export function createPlacement(ctx) {
       for (const block of layout.blocks) if (block.page === 'discussion') block.page = 'tools';
       layout.pages = layout.pages.filter(page => page.id !== 'discussion');
     }
+    const afterBody = layout.blocks.find(block => block.id === 'after-body');
+    if (afterBody && afterBody.page === 'daily' && afterBody.label === '正文后附加内容') {
+      afterBody.label = '回复摘要';
+      const variableBlock = layout.blocks.find(block => block.id === 'variable' && block.page === 'daily');
+      const replyBlock = layout.blocks.find(block => block.id === 'reply' && block.page === 'daily');
+      if (variableBlock && replyBlock && afterBody.order > replyBlock.order) {
+        afterBody.order = (variableBlock.order + replyBlock.order) / 2;
+      }
+    }
     return layout;
   }
 
   function defaultAuthorLayout() {
     const pages = [['daily', '日常调整'], ['custom-settings', '自定义设定'], ['style', '文风与表达'], ['tools', '模型与工具']].map(([id, label], order) => ({ id, label, order, hidden: false }));
     const definitions = [
-      ['variable', 'daily', '变量处理模式', 'builtin'], ['reply', 'daily', '回复篇幅与对话', 'builtin'],
+      ['variable', 'daily', '变量处理模式', 'builtin'], ['after-body', 'daily', '回复摘要', 'toggles'],
+      ['reply', 'daily', '回复篇幅与对话', 'builtin'],
       ['plot-pace', 'daily', '剧情推进', 'single'], ['person', 'daily', '叙事人称', 'builtin'],
       ['actor-control', 'daily', '抢话控制', 'single'], ['retelling', 'daily', '输入转述', 'single'],
       ['ending', 'daily', '结尾方式', 'single'], ['narrative-extra', 'daily', '叙事增强', 'toggles'],
       ['event-chain', 'daily', '配合世界书事件链', 'builtin'], ['input-options', 'daily', '输入选项', 'single'],
-      ['after-body', 'daily', '正文后附加内容', 'toggles'],
       ['base-tone', 'style', '基调', 'single'], ['main-style', 'style', '主文风', 'single'],
       ['style-extra', 'style', '风格增强', 'toggles'], ['beautify', 'style', '美化', 'toggles'],
       ['preference', 'custom-settings', '全局设定', 'builtin'], ['user-additional', 'custom-settings', '用户附加设定', 'builtin'],
@@ -160,7 +169,7 @@ export function createPlacement(ctx) {
     if (ctx.PROTECTED_IDS.has(prompt.id)) return 'hidden';
     if (ctx.MODEL_IDS.has(prompt.id)) return 'models';
     if (ctx.ID_TO_GROUP.has(prompt.id)) return ctx.ID_TO_GROUP.get(prompt.id) === 'variable-mode' ? 'variable' : ctx.ID_TO_GROUP.get(prompt.id);
-    const special = { [ctx.IDS.dialogue]: 'reply', [ctx.IDS.outputLength]: 'reply', [ctx.IDS.narration]: 'person', [ctx.IDS.globalPreference]: 'preference', [ctx.IDS.userAdditional]: 'user-additional', [ctx.IDS.eventChain]: 'event-chain', [ctx.IDS.resetCache]: 'hidden' };
+    const special = { [ctx.IDS.dialogue]: 'reply', [ctx.IDS.outputLength]: 'reply', [ctx.IDS.narration]: 'person', [ctx.IDS.globalPreference]: 'preference', [ctx.IDS.userAdditional]: 'user-additional', [ctx.IDS.eventChain]: 'event-chain', [ctx.IDS.resetCache]: 'hidden', [ctx.IDS.antiEmpty]: 'hidden' };
     if (special[prompt.id]) return special[prompt.id];
     if ([ctx.IDS.nsfwSfw, ctx.IDS.nsfwPace, ctx.IDS.nsfwWords].includes(prompt.id)) return NSFW_EXTRA;
     if (ctx.AFTER_BODY_IDS.includes(prompt.id)) return 'after-body';
@@ -290,7 +299,7 @@ export function createPlacement(ctx) {
   }
 
   function renderPlacedPrompt(prompt, options = {}) {
-    const meta=placementEntry(prompt),title=meta.label||prompt.name,group=ctx.getPromptGroupId(prompt);
+    const meta=placementEntry(prompt),title=meta.label||(prompt.id===ctx.IDS.outputSummary&&ctx.normalizeName(prompt.name)==='回复摘要'?'是否开启摘要':prompt.name),group=ctx.getPromptGroupId(prompt);
     const description=promptDescription(prompt);
     const edit=placementEdit(prompt);
     if(prompt.id===ctx.IDS.dialogue||prompt.id===ctx.IDS.outputLength){
@@ -395,7 +404,7 @@ export function createPlacement(ctx) {
       }else if(normalizeBlockId(block.id)===NSFW_EXTRA&&content){
         const extra=placementMembers(block.id);
         html+=ctx.renderFold(block.id,block.label,`已开启 ${extra.filter(p=>p.enabled).length}/${extra.length}`,content);
-      }else html+=['after-body','content-extra','entry-points','helpers'].includes(block.id)&&content?ctx.renderFold(block.id==='content-extra'?'content-options':block.id,block.label,'按需展开',content):content;
+      }else html+=['content-extra','entry-points','helpers'].includes(block.id)&&content?ctx.renderFold(block.id==='content-extra'?'content-options':block.id,block.label,'按需展开',content):content;
     }
     return html;
   }

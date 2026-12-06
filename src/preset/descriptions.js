@@ -13,6 +13,7 @@ const promptDefaults = {
   [IDS.nsfwSfw]: '非露骨情节下的男凝描写。',
   [IDS.nsfwPace]: '四阶段推进与射精、高潮控制。',
   [IDS.nsfwWords]: '禁用词、套式表达与医学专业术语。',
+  [IDS.outputSummary]: '每次正文结束后生成 60–150 字客观事件摘要，用于远层上下文压缩与回顾。',
   [IDS.eventChain]: '配合世界书事件链使用；此处只切换预设条目。',
   [IDS.actionOptions]: '正文后给出以用户视角出发的行动建议。',
   [IDS.storyOutlineOptions]: '正文后给出指导下一轮走向的叙事大纲选项。',

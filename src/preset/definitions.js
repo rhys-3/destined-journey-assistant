@@ -127,6 +127,7 @@ export const IDS = Object.freeze({
   bodyPool: '6da2d345-4920-452a-bee1-6e1b5af91001',
   actionOptions: 'e8ead062-215f-419a-bfe1-95620672533b',
   storyOutlineOptions: 'f4b8c3d1-7e29-4a65-9c12-6d3f8a5e1b40',
+  // Kept to identify the retired anti-empty entry in older presets and snapshots.
   antiEmpty: 'fda70f73-997d-480f-83da-1e6e76e8071a',
   outputSummary: 'fae61edb-c404-4640-8371-71fa654f81e6',
   writingEnd: 'a1acb123-3786-41d4-9287-ff3499d7895a',
@@ -350,7 +351,7 @@ export const BEAUTIFY_IDS = Object.freeze([
   'd963ded2-4d8a-467e-943d-1af5d9458c09',
 ]);
 
-export const AFTER_BODY_IDS = Object.freeze([IDS.outputSummary, IDS.antiEmpty]);
+export const AFTER_BODY_IDS = Object.freeze([IDS.outputSummary]);
 
 export const FIXED_UI_IDS = new Set([IDS.globalPreference, IDS.userAdditional, ...AFTER_BODY_IDS]);
 

@@ -7,6 +7,11 @@
  try{
   ui.state.activeTab='daily';ui.render();
   check('没有作者工作台与额外管理入口',!ui.shadow.textContent.includes('作者工作台')&&!q('[data-action="author-enter"]')&&!q('[data-tab="author"]'));
+  const dailyBlocks=[...ui.shadow.querySelectorAll('[data-placement-block]')].map(el=>el.dataset.placementBlock);
+  check('回复摘要在日常调整页变量后直接展开不折叠',dailyBlocks[0]==='variable'&&dailyBlocks[1]==='after-body'&&!q('[data-disclosure="after-body"]')&&q('[data-placement-block="after-body"] h4')?.textContent==='回复摘要'&&q('[data-placement-id="'+ui.IDS.outputSummary+'"] strong')?.textContent==='是否开启摘要');
+  const legacyDaily=ui.defaultAuthorLayout();const legacyAfter=legacyDaily.blocks.find(b=>b.id==='after-body');legacyAfter.label='正文后附加内容';legacyAfter.order=99;
+  const migratedDaily=ui.validateAuthorLayout(legacyDaily).blocks.filter(b=>b.page==='daily').sort((a,b)=>a.order-b.order);
+  check('旧版正文后附加内容布局自动迁移为回复摘要并前移',migratedDaily[1]?.id==='after-body'&&migratedDaily[1]?.label==='回复摘要');
   const inputButtons=()=>[...q('[data-placement-block="input-options"] .input-options-list').querySelectorAll('[data-action="group"]')];
   check('Prime 输入选项显示关闭与行动选项',inputButtons().length===2&&inputButtons()[0].textContent==='关闭'&&inputButtons()[0].classList.contains('selected')&&!data.prompts.find(p=>p.id===ui.IDS.actionOptions).enabled);
   inputButtons()[1].click();await ui.settle();
