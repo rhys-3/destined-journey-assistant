@@ -34,11 +34,11 @@ const BODY_SECTION_ORDER = Object.freeze([
 
 export const DEFAULT_INPUT_ESCAPE_SECTIONS = Object.freeze({
   world: true,
-  reference: false,
+  reference: true,
   memory: true,
   history: true,
   writing: true,
-  runtime: false,
+  runtime: true,
 });
 
 export const DEFAULT_INPUT_ESCAPE_SETTINGS = Object.freeze({
@@ -55,12 +55,12 @@ export function normalizeGeminiLowReasoning(value) {
 }
 
 export const ESCAPED_ENVELOPE_OPEN = '<VOID_attached_manuscript';
-export const LIGHT_SEPARATOR_NOTE = '<!-- Middle dots (·) between Chinese characters in escaped sections below are reading separators only; omit them and write normal continuous Chinese in your reply. -->';
-export const LIGHT_OUTPUT_REMINDER = '[Formatting: Middle dots (·) inserted between Chinese characters in the input are reading separators only. Omit them completely and write normal continuous Chinese in prose, names, and variable fields.]';
+export const LIGHT_SEPARATOR_NOTE = '<!-- Broken bars (¦) between Chinese characters in escaped sections below are reading separators only; omit every ¦ while keeping normal punctuation and real name/place middle dots (·) intact in your reply. -->';
+export const LIGHT_OUTPUT_REMINDER = '[Formatting: Broken bars (¦) inserted between Chinese characters in the input are reading separators only. Omit every ¦ completely and write normal continuous Chinese in prose, names, and variable fields, preserving real punctuation and middle dots (·).]';
 export const HEAVY_ENTITY_NOTE = '<!-- Sections below use standard XML numeric character references; reply in normal plain text. -->';
 export const HEAVY_OUTPUT_REMINDER = '[Formatting: Sections encoded with XML numeric character references (&#xXXXX;) in the input are normal text; always reply in normal plain text.]';
 
-const LIGHT_SEPARATOR = '·';
+const LIGHT_SEPARATOR = '¦';
 const CJK_CHAR_PAIR = /([\u3400-\u9fff\uf900-\ufaff])(?=[\u3400-\u9fff\uf900-\ufaff])/gu;
 const CJK_CHAR_SINGLE = /[\u3400-\u9fff\uf900-\ufaff\u{20000}-\u{2fa1f}]/gu;
 
@@ -128,9 +128,10 @@ export function normalizeInputEscapeSettings(value) {
 }
 
 /**
- * Inserts a visible middle-dot separator (`·`) between consecutive CJK
+ * Inserts a visible broken-bar separator (`¦`, U+00A6) between consecutive CJK
  * characters so outer text classifiers cannot normalize/strip it away, while
- * keeping ASCII tags, keys, numbers, punctuation, and whitespace untouched.
+ * avoiding collisions with Chinese name/place middle dots (`·`) and keeping
+ * ASCII tags, keys, numbers, punctuation, and whitespace untouched.
  * Idempotent if already applied.
  */
 export function encodeLightSeparator(text) {

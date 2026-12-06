@@ -1,15 +1,15 @@
 import { INPUT_ESCAPE_MODES, INPUT_ESCAPE_LABELS, INPUT_ESCAPE_SECTIONS } from './input-escape.js';
 
 const MODE_DESCRIPTIONS = Object.freeze({
-  light: '在所选板块的相邻汉字间插入可见间隔点（·）打散词组，并附去点输出提醒，保留 XML 标签、英文变量与数字；额外 token 较少。',
+  light: '在所选板块的相邻汉字间插入可见断竖线（¦）打散词组，并附去符输出提醒，避免与人名、地名间隔号（·）混淆，保留 XML 标签、英文变量与数字；额外 token 较少。',
   heavy: '将所选板块内的汉字转为 XML 十六进制码点（&#xXXXX;），不留中文明文并保留 XML 标签、英文变量与数字；无需看图接口，但会明显增加输入 token。',
-  image: '将所选叙事板块渲染为高清分页图片发送，未勾选板块保持明文（若勾选深度 0～2 则自动改用间隔点以防看错数值）；需所选接口支持看图。',
+  image: '将所选叙事板块渲染为高清分页图片发送，未勾选板块保持明文（若勾选深度 0～2 则自动改用断竖线以防看错数值）；需所选接口支持看图。',
 });
 
 const SECTION_META = Object.freeze({
   history: {
     label: '历史记录与用户输入',
-    hint: '上下文对话历史与本轮用户输入（默认开启）',
+    hint: '上下文对话历史与本轮用户输入',
   },
   world: {
     label: '角色卡与基础世界书',
@@ -25,11 +25,11 @@ const SECTION_META = Object.freeze({
   },
   reference: {
     label: '参考规则（深度 3～900）',
-    hint: '深度 3～900 世界书，多为系统、战斗与面板规则（默认关闭）',
+    hint: '深度 3～900 世界书，多为系统、战斗与面板规则',
   },
   runtime: {
     label: '变量与即时规则（深度 0～2）',
-    hint: '深度 0～2 世界书，多为 MVU 变量状态与更新规则（默认关闭；图片模式改用间隔点）',
+    hint: '深度 0～2 世界书，多为 MVU 变量状态与更新规则（图片模式改用断竖线）',
   },
 });
 
@@ -81,7 +81,7 @@ export function createInputEscapeControls(ctx) {
       <div class="input-escape-sections" role="group" aria-label="转义范围">
         <div class="input-escape-sections-head">
           <span>转义范围</span>
-          <small>先判断大致是哪个板块触发了外审，只勾选对应板块即可，不必全勾；未勾选部分保持明文</small>
+          <small>默认全选以减少漏转义；若明确只有某几个板块触发外审，可取消其余勾选保留明文</small>
         </div>
         <div class="input-escape-section-grid">
           ${INPUT_ESCAPE_SECTIONS.map(key => {

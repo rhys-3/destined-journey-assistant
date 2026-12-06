@@ -199,7 +199,7 @@ test('encodeHeavyCodepoint converts CJK ideographs (including extension planes) 
   assert.equal(decoded, input);
 });
 
-test('heavy mode encodes selected sections and VOID_info into XML entities while keeping unselected reference/runtime plaintext', () => {
+test('heavy mode encodes all default sections and VOID_info into XML entities while respecting unchecked sections', () => {
   const head = { role: 'system', content: 'Noise segment 1\n<role_adapter core="recorder_core">' };
   const tail = { role: 'system', content: 'Start exactly with:\n<recorder_output>\n<recorder_thinking>' };
   const body = { messages: [head, { role: 'user', content: buildStoryBody() }, tail], reasoning_effort: 'auto' };
@@ -221,14 +221,18 @@ test('heavy mode encodes selected sections and VOID_info into XML entities while
   assert.ok(userContent.includes('<VOID_body_protocols target="recorder_body">'));
   assert.ok(userContent.includes('<VOID_output_assembler>'));
   assert.ok(!userContent.includes('\\u4e'));
-  // Selected default sections (world, memory, history, writing) + VOID_info are encoded.
-  for (const phrase of ['色情', '红月帝国', '普通总结与大总结', '我推开门走进房间', '敏感测试词句']) {
+  // All 6 default sections + VOID_info are encoded; ASCII keys & numbers remain literal.
+  for (const phrase of ['色情', '红月帝国', '深度300世界书规则与面板字段', '普通总结与大总结', '我推开门走进房间', '敏感测试词句', '紧张焦虑']) {
     assert.ok(!userContent.includes(phrase), `Plaintext phrase leaked in heavy mode: ${phrase}`);
   }
-  // Unselected default sections (reference depth 3~900 & runtime depth 0~2) remain untouched plaintext!
-  assert.ok(userContent.includes('深度300世界书规则与面板字段'));
-  assert.ok(userContent.includes('状态: "紧张焦虑"'));
   assert.ok(userContent.includes('hp: 85'));
+  // Explicitly unchecked sections stay plaintext.
+  const partial = applyGeminiRequestTransforms(body, {
+    escapeSettings: { enabled: true, mode: 'heavy', sections: { world: true, reference: false, memory: true, history: true, writing: true, runtime: false } },
+    lowReasoning: true,
+  });
+  assert.ok(partial.body.messages[1].content.includes('深度300世界书规则与面板字段'));
+  assert.ok(partial.body.messages[1].content.includes('状态: "紧张焦虑"'));
   // Idempotent on second pass.
   assert.equal(
     applyGeminiRequestTransforms(result.body, {
@@ -239,15 +243,15 @@ test('heavy mode encodes selected sections and VOID_info into XML entities while
   );
 });
 
-test('encodeLightSeparator breaks consecutive CJK characters with visible middle dots while keeping ASCII intact and idempotent', () => {
-  const input = '<VOID_world>中文测试😀 hp_max: 100</VOID_world>';
+test('encodeLightSeparator breaks consecutive CJK characters with visible broken bars while keeping ASCII and real middle dots intact and idempotent', () => {
+  const input = '<VOID_world>艾莉希雅·温德米尔在天衡山·天衡正殿测试😀 hp_max: 100</VOID_world>';
   const encoded = encodeLightSeparator(input);
-  assert.equal(encoded, '<VOID_world>中·文·测·试😀 hp_max: 100</VOID_world>');
+  assert.equal(encoded, '<VOID_world>艾¦莉¦希¦雅·温¦德¦米¦尔¦在¦天¦衡¦山·天¦衡¦正¦殿¦测¦试😀 hp_max: 100</VOID_world>');
   assert.equal(encodeLightSeparator(encoded), encoded);
-  assert.equal(encoded.replaceAll('·', ''), input);
+  assert.equal(encoded.replaceAll('¦', ''), input);
 });
 
-test('light mode escapes default selected sections with head/tail anti-dot reminders while keeping reference & runtime plaintext', () => {
+test('light mode escapes all default sections with head/tail anti-separator reminders and respects section selection', () => {
   const head = { role: 'system', content: 'Noise segment 1\n<role_adapter core="recorder_core">' };
   const tail = { role: 'system', content: 'Start exactly with:\n<recorder_output>\n<recorder_thinking>' };
   const body = { messages: [head, { role: 'user', content: buildStoryBody() }, tail] };
@@ -265,20 +269,17 @@ test('light mode escapes default selected sections with head/tail anti-dot remin
   assert.ok(userContent.includes('<VOID_output_contract id="RECORDER_OUTPUT">'));
   assert.ok(userContent.includes('<VOID_body_protocols target="recorder_body">'));
   assert.ok(userContent.includes('<VOID_output_assembler>'));
-  // Default selected sections are dot-separated.
-  for (const phrase of ['色情', '红月帝国', '普通总结与大总结', '我推开门走进房间', '敏感测试词句']) {
+  // All 6 default sections are broken-bar separated.
+  for (const phrase of ['色情', '红月帝国', '深度300世界书规则与面板字段', '普通总结与大总结', '我推开门走进房间', '敏感测试词句', '紧张焦虑']) {
     assert.ok(!userContent.includes(phrase), `Plaintext phrase leaked: ${phrase}`);
   }
-  assert.equal(userContent.replaceAll('·', '').includes('红月帝国'), true);
-  // Default unselected rule & variable sections remain untouched plaintext (no dots in variable keys/values!).
-  assert.ok(userContent.includes('深度300世界书规则与面板字段'));
-  assert.ok(userContent.includes('状态: "紧张焦虑"'));
+  assert.equal(userContent.replaceAll('¦', '').includes('红月帝国'), true);
   assert.ok(userContent.includes('hp: 85'));
   assert.ok(userContent.includes('<Participant_input>'));
   // Idempotent on second call.
   assert.equal(applyInputEscapeToRequest(result.body, { enabled: true, mode: 'light' }), null);
 
-  // When user explicitly selects ONLY history + runtime, world/memory/writing stay plaintext while runtime gets escaped.
+  // When user explicitly selects ONLY history + runtime, world/reference/memory/writing stay plaintext while runtime gets escaped.
   const customOnly = applyInputEscapeToRequest(body, {
     enabled: true,
     mode: 'light',
@@ -286,6 +287,7 @@ test('light mode escapes default selected sections with head/tail anti-dot remin
   });
   const customText = customOnly.body.messages[1].content;
   assert.ok(customText.includes('红月帝国'));
+  assert.ok(customText.includes('深度300世界书规则与面板字段'));
   assert.ok(customText.includes('普通总结与大总结'));
   assert.ok(customText.includes('敏感测试词句'));
   assert.ok(!customText.includes('我推开门走进房间'));
@@ -302,14 +304,21 @@ test('discussion mode anchors cleanly, keeps <material_scope> & <narrative_refer
   const content = result.body.messages[0].content;
   assert.ok(content.includes('<material_scope>\n\n- <VOID_world>、<VOID_reference>'));
   assert.ok(!content.includes('讨论用世界资料'));
+  assert.ok(!content.includes('讨论参考规则书'));
   assert.ok(!content.includes('这段色情设定怎么改写'));
   assert.ok(!content.includes('文风与 NSFW 设定样本'));
-  // Unselected reference & runtime stay plaintext.
-  assert.ok(content.includes('讨论参考规则书'));
-  assert.ok(content.includes('讨论中'));
+  assert.ok(!content.includes('讨论中'));
   assert.ok(content.includes('<narrative_reference kind="writing">'));
   assert.ok(content.includes('</narrative_reference>'));
   assert.ok(content.includes('<narrative_reference kind="body_protocols">'));
+
+  const partial = applyInputEscapeToRequest(body, {
+    enabled: true,
+    mode: 'light',
+    sections: { world: true, reference: false, memory: true, history: true, writing: true, runtime: false },
+  });
+  assert.ok(partial.body.messages[0].content.includes('讨论参考规则书'));
+  assert.ok(partial.body.messages[0].content.includes('讨论中'));
 });
 
 test('quoted literal tags inside chat history never confuse any of the six section boundaries', () => {
@@ -319,7 +328,11 @@ test('quoted literal tags inside chat history never confuse any of the six secti
     'Participant:\n<Participant_input>\n继续剧情，包含敏感内容\n</Participant_input>',
   ].join('\n');
   const body = { messages: [{ role: 'user', content: buildStoryBody({ history: trickyHistory }) }] };
-  const result = applyInputEscapeToRequest(body, { enabled: true, mode: 'light' });
+  const result = applyInputEscapeToRequest(body, {
+    enabled: true,
+    mode: 'light',
+    sections: { world: true, reference: false, memory: true, history: true, writing: true, runtime: false },
+  });
   const content = result.body.messages[0].content;
   assert.ok(!content.includes('继续剧情，包含敏感内容'));
   assert.ok(!content.includes('敏感测试词句'));
@@ -328,7 +341,7 @@ test('quoted literal tags inside chat history never confuse any of the six secti
   assert.ok(content.includes('<VOID_body_protocols target="recorder_body">'));
 });
 
-test('image mode renders only selected narrative sections, keeps unselected reference/runtime plaintext, and light-escapes runtime when selected', () => {
+test('image mode renders all default narrative sections, light-escapes default runtime, and keeps unchecked sections plaintext', () => {
   const { createCanvas } = makeFakeCanvasFactory();
   const userPhoto = { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,USERPHOTO' } };
   const story = buildStoryBody();
@@ -342,7 +355,7 @@ test('image mode renders only selected narrative sections, keeps unselected refe
     ],
   };
 
-  // Default sections: world -> image group 1; reference -> plaintext; memory+history+writing -> image group 2 (with userPhoto preserved); runtime -> plaintext.
+  // Default all-checked sections: world+reference+memory+history+writing -> contiguous image group (with userPhoto preserved); runtime -> light broken-bar escape.
   const result = applyInputEscapeToRequest(
     { messages: [{ role: 'system', content: 'Gemini head' }, mixedUserMessage] },
     { enabled: true, mode: 'image' },
@@ -350,7 +363,7 @@ test('image mode renders only selected narrative sections, keeps unselected refe
   );
   assert.ok(result);
   assert.equal(result.stats.mode, 'image');
-  assert.ok(result.stats.pages >= 3);
+  assert.ok(result.stats.pages >= 2);
   assert.equal(result.stats.preservedMedia, 1);
 
   const parts = result.body.messages[1].content;
@@ -358,33 +371,33 @@ test('image mode renders only selected narrative sections, keeps unselected refe
   const renderedPages = parts.filter(p => p.type === 'image_url' && p.image_url.url !== userPhoto.image_url.url).map(decodeFakePage);
   const allRenderedText = renderedPages.flatMap(page => page.lines).join('\n');
   assert.ok(allRenderedText.includes('红月帝国'));
+  assert.ok(allRenderedText.includes('深度300世界书规则与面板字段'));
   assert.ok(allRenderedText.includes('普通总结与大总结'));
   assert.ok(allRenderedText.includes('我推开门走进房间'));
   assert.ok(allRenderedText.includes('敏感测试词句'));
-  assert.ok(!allRenderedText.includes('深度300世界书规则与面板字段'));
   assert.ok(!allRenderedText.includes('紧张焦虑'));
 
   const allPlainText = parts.filter(p => p.type === 'text').map(p => p.text).join('\n');
   assert.ok(!allPlainText.includes('红月帝国'));
+  assert.ok(!allPlainText.includes('深度300世界书规则与面板字段'));
   assert.ok(!allPlainText.includes('敏感测试词句'));
-  // Unselected reference & runtime stay literal plaintext!
-  assert.ok(allPlainText.includes('深度300世界书规则与面板字段'));
-  assert.ok(allPlainText.includes('状态: "紧张焦虑"'));
+  // Default checked runtime falls back to light broken-bar escaping + tail reminder.
+  assert.ok(!allPlainText.includes('紧张焦虑'));
   assert.ok(allPlainText.includes('hp: 85'));
+  assert.ok(allPlainText.includes(LIGHT_OUTPUT_REMINDER));
   assert.ok(allPlainText.includes('<VOID_body_protocols target="recorder_body">'));
   assert.ok(parts.every(p => p.type !== 'text' || p.text.length > 0));
 
-  // When runtime IS explicitly selected in image mode, runtime falls back to light dot escaping + tail reminder.
-  const withRuntime = applyInputEscapeToRequest(
+  // When reference & runtime are explicitly unchecked in image mode, they stay literal plaintext while world and memory+history+writing render in two groups.
+  const partial = applyInputEscapeToRequest(
     { messages: [{ role: 'system', content: 'Gemini head' }, { role: 'user', content: buildStoryBody() }] },
-    { enabled: true, mode: 'image', sections: { world: false, reference: false, memory: false, history: true, writing: false, runtime: true } },
+    { enabled: true, mode: 'image', sections: { world: true, reference: false, memory: true, history: true, writing: true, runtime: false } },
     { imageOptions: { createCanvas } },
   );
-  const runtimePlain = withRuntime.body.messages[1].content.filter(p => p.type === 'text').map(p => p.text).join('\n');
-  assert.ok(runtimePlain.includes('红月帝国'));
-  assert.ok(!runtimePlain.includes('紧张焦虑'));
-  assert.ok(runtimePlain.includes('hp: 85'));
-  assert.ok(runtimePlain.includes(LIGHT_OUTPUT_REMINDER));
+  const partialPlain = partial.body.messages[1].content.filter(p => p.type === 'text').map(p => p.text).join('\n');
+  assert.ok(partialPlain.includes('深度300世界书规则与面板字段'));
+  assert.ok(partialPlain.includes('状态: "紧张焦虑"'));
+  assert.ok(partialPlain.includes('hp: 85'));
 });
 
 test('image renderer wraps graphemes/CJK safely and enforces page limits fail-closed', () => {
@@ -495,8 +508,10 @@ test('createInputEscape manages section selection, enforces at least one section
 
   await controller.setInputEscapeSetting('enabled', true);
   await controller.setInputEscapeSection('world', false);
+  await controller.setInputEscapeSection('reference', false);
   await controller.setInputEscapeSection('memory', false);
   await controller.setInputEscapeSection('writing', false);
+  await controller.setInputEscapeSection('runtime', false);
   // Trying to uncheck the last remaining section (`history`) is rejected.
   await assert.rejects(() => controller.setInputEscapeSection('history', false), /至少需保留一个转义板块/);
   assert.equal(ctx.state.config.input_escape.sections.history, true);
@@ -582,9 +597,9 @@ test('installToolOutputTransport coordinates input escaping with normal and 2-ca
   });
   assert.equal(plainResp.ok, true);
   assert.equal(sent.length, 3);
-  assert.ok(sent[2].messages[0].content.includes('红·月·帝·国'));
+  assert.ok(sent[2].messages[0].content.includes('红¦月¦帝¦国'));
   assert.ok(!sent[2].messages[0].content.includes('红月帝国'));
-  assert.ok(sent[2].messages[0].content.includes('状态: "紧张焦虑"'));
+  assert.ok(sent[2].messages[0].content.includes('状¦态: "紧¦张¦焦¦虑"'));
 
   // 3. Transform failure rejects request fail-closed and notifies error handler.
   transport.dispose();

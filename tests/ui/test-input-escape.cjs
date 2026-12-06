@@ -153,23 +153,24 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
       if (q('[data-gemini-guidelines-controls]')) throw Error('Guidelines card should be removed');
       if (q('[data-action="input-escape-enabled"]').checked !== false) throw Error('Must default off');
 
-      // Verify default section checkboxes (4 checked: history/world/writing/memory; 2 unchecked: reference/runtime).
+      // Verify all 6 section checkboxes default checked.
       const sec = key => q('[data-action="input-escape-section"][data-section="' + key + '"]');
-      if (!sec('history')?.checked || !sec('world')?.checked || !sec('writing')?.checked || !sec('memory')?.checked) {
-        throw Error('Default narrative sections must be checked');
-      }
-      if (sec('reference')?.checked !== false || sec('runtime')?.checked !== false) {
-        throw Error('Reference and runtime sections must default unchecked');
+      for (const key of ['history', 'world', 'writing', 'memory', 'reference', 'runtime']) {
+        if (!sec(key)?.checked) throw Error('Default section must be checked: ' + key);
       }
 
-      // Enable & test light mode with selective sections (uncheck world, verify world stays plaintext and tail reminder is added)
+      // Enable & test light mode with selective sections (uncheck world/reference/runtime, verify unchecked sections stay plaintext and tail reminder is added)
       const maxThree = q('[data-action="input-escape-max-three"]');
       if (!maxThree || maxThree.checked !== false || maxThree.disabled !== true) throw Error('maxThree must default off and disabled in light mode');
       q('[data-action="input-escape-enabled"]').click();
       await ui.settle();
       sec('world').click();
       await ui.settle();
-      if (vars.input_escape?.sections?.world !== false) throw Error('Section toggle did not persist');
+      sec('reference').click();
+      await ui.settle();
+      sec('runtime').click();
+      await ui.settle();
+      if (vars.input_escape?.sections?.world !== false || vars.input_escape?.sections?.reference !== false || vars.input_escape?.sections?.runtime !== false) throw Error('Section toggle did not persist');
 
       const sampleBody = [
         '<VOID_output_contract id="RECORDER_OUTPUT">协议</VOID_output_contract>',
@@ -190,11 +191,11 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
       });
       const lightSent = window.sentPayloads[0];
       const lightText = String(lightSent?.messages?.[1]?.content ?? '');
-      if (!lightText.includes('雾都钟楼') || lightText.includes('我走进雾都酒馆')) throw Error('Light selective escape mismatch');
+      if (!lightText.includes('雾都钟楼') || lightText.includes('我走进雾都酒馆') || !lightText.includes('我¦走¦进¦雾¦都¦酒¦馆')) throw Error('Light selective escape mismatch');
       if (!lightText.includes('深度三百战斗协议') || !lightText.includes('状态: "平稳"')) throw Error('Unselected reference/runtime should stay plaintext');
-      if (!lightText.includes('Omit them completely')) throw Error('Light output reminder missing');
+      if (!lightText.includes('Omit every ¦ completely')) throw Error('Light output reminder missing');
 
-      // Re-enable world & test heavy codepoint mode
+      // Re-enable world & test heavy codepoint mode (reference & runtime remain unchecked -> plaintext)
       sec('world').click();
       await ui.settle();
       q('[data-action="input-escape-mode"][data-value="heavy"]').click();
@@ -211,7 +212,11 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
       if (!heavyText.includes('&#x96fe;&#x90fd;') || heavyText.includes('雾都钟楼')) throw Error('Heavy mode did not encode CJK to XML hex entities');
       if (!heavyText.includes('状态: "平稳"') || !heavyText.includes('hp: 100')) throw Error('Unselected runtime must stay plaintext in heavy mode');
 
-      // Switch to image mode
+      // Re-enable reference & runtime, switch to image mode (all 6 checked -> 1 contiguous image group + light-escaped runtime)
+      sec('reference').click();
+      await ui.settle();
+      sec('runtime').click();
+      await ui.settle();
       q('[data-action="input-escape-mode"][data-value="image"]').click();
       await ui.settle();
       if (q('[data-action="input-escape-max-three"]').disabled !== false) throw Error('maxThree must enable in image mode');
@@ -230,11 +235,11 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
       const parts = sent?.messages?.[1]?.content;
       if (!Array.isArray(parts)) throw Error('Expected multimodal array content');
       const imgParts = parts.filter(p => p.type === 'image_url');
-      if (imgParts.length !== 2) throw Error('Expected 2 image groups (world + memory/history/writing), got ' + imgParts.length);
+      if (imgParts.length !== 1) throw Error('Expected 1 contiguous image group when all narrative sections checked, got ' + imgParts.length);
       const imgPart = imgParts[0];
       if (!imgPart || !imgPart.image_url?.url?.startsWith('data:image/png;base64,')) throw Error('Missing real PNG data URL');
       const imgPlainText = parts.filter(p => p.type === 'text').map(p => p.text).join('\\n');
-      if (!imgPlainText.includes('深度三百战斗协议') || !imgPlainText.includes('状态: "平稳"')) throw Error('Unselected reference/runtime must stay plaintext in image mode');
+      if (imgPlainText.includes('深度三百战斗协议') || !imgPlainText.includes('状¦态: "平¦稳"')) throw Error('Expected reference in image and runtime broken-bar escaped');
 
       // Verify the rendered PNG actually loads into an Image element with real dimensions.
       const dims = await new Promise((resolve, reject) => {
