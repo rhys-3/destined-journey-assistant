@@ -25,17 +25,17 @@ import { LIGHT_SEPARATOR_NOTE, HEAVY_ENTITY_NOTE, HEAVY_OUTPUT_REMINDER } from '
 import { SUMMARY_LIGHT_OUTPUT_REMINDER } from '../src/summary/macros.js';
 import { readPromptFile } from '../src/summary/ui/promptTools.js';
 import { deleteBoundSummaryBook, getManagedSummaryBookNames } from '../src/summary/worldbook.js';
-import { computeSummaryPlan, computeSummaryPlans, computeSummaryPreview, shouldAutoTrigger, executeSummary, finalizeMegaSummarySave, regenerateAndReplaceEntry, startSummaryProcess, startCustomRangeSummaryProcess, skipPendingTask } from '../src/summary/summary.js';
+import { computeSummaryPlan, computeSummaryPlans, computeSummaryPreview, shouldAutoTrigger, executeSummary, finalizeMegaSummarySave, regenerateAndReplaceEntry, startSummaryProcess, startCustomRangeSummaryProcess, skipPendingTask, discardPendingTask } from '../src/summary/summary.js';
 import { callSummaryApi, callMegaSummaryApi, testConnection } from '../src/summary/api.js';
 import { extractTagContent, processMessagesByTags } from '../src/summary/messages.js';
 import { upsertSummaryEntryByName, upsertMegaSummaryEntry, restoreMegaSummaryToSummaries, activateMegaSummaryEntry, applySummarizedFloorsVisibility, writeChatWorldbookBinding, migrateWorldbookEntries, getAllSummaryEntriesForDisplay } from '../src/summary/worldbook.js';
 import { migrate } from '../src/summary/service.js';
 import { reconcileChatBinding, getActiveWorldbookName } from '../src/summary/worldbook.js';
 import { extractSummaryResult, IncompleteSummaryError } from '../src/summary/result.js';
-import { getTask, stopTask, detachTaskState, restoreTaskState, clearTaskLog, beginTask, updateTask, finishTask, selectTaskBatch } from '../src/summary/taskState.js';
+import { getTask, stopTask, detachTaskState, restoreTaskState, clearTaskLog, beginTask, updateTask, finishTask, selectTaskBatch, canDiscardPendingTask } from '../src/summary/taskState.js';
 import { retryTask, autoTriggerSummary, computeMegaPlan, executeMegaSummary } from '../src/summary/summary.js';
-import { getCoverage, getAllSummaryContents, auditArchiveSources, bindWorldbookToChat, deleteSummaryEntry, setSummaryEntryEnabled } from '../src/summary/worldbook.js';
-import { ARCHIVE_VAR_KEY, fingerprint, readArchive, currentSources, sourceOf } from '../src/summary/provenance.js';
+import { getCoverage, getAllSummaryContents, auditArchiveSources, bindWorldbookToChat, unbindWorldbookFromChat, deleteSummaryEntry, setSummaryEntryEnabled } from '../src/summary/worldbook.js';
+import { ARCHIVE_VAR_KEY, fingerprint, readArchive, currentSources, sourceOf, normalizeExcludedRanges, restoreExcludedRange, clearExcludedRanges } from '../src/summary/provenance.js';
 import { expandMacros, compilePrompt, snapshotContext } from '../src/summary/macros.js';
 import { buildRegeneratePromptParams, buildSummaryPromptParams } from '../src/summary/prompt.js';
 import { setFloorVisibilityAutomation, readVisibilityAutomation, VISIBILITY_AUTOMATION_KEY } from '../src/summary/visibility.js';
@@ -1912,4 +1912,272 @@ test('a failed chat binding pauses automation and a world-info event can recover
   assert.deepEqual(globals,['book']);
   await new Promise(resolve=>setTimeout(resolve,200));
   assert(floorReads > paused);
+});
+
+test('discardPendingTask clears pending or stopped multi-batch tasks without excluding remaining floors and unlocks replanning', async () => {
+  await saveSettings({ ...FLOW_SETTINGS, enabled: true, triggerFloorCount: 82, keepFloorCount: 10, batchFloorCount: 20 });
+  seedFloors(82);
+  let calls = 0;
+  let clearedSchedule = 0;
+  configureRuntime({ status: (...args) => reports.push(args), clearQueuedAutoTrigger: () => { clearedSchedule++; } });
+  globalThis.generateRaw = async () => {
+    calls++;
+    if (calls === 2) throw Object.assign(Error('denied'), { status: 401 });
+    return `<summary_result>第${calls}批正文</summary_result>`;
+  };
+  await autoTriggerSummary();
+  assert.equal(getTask().phase, 'pending');
+  assert.deepEqual(getTask().batches.map(batch => batch.phase), ['complete', 'pending', 'queued']);
+  skipPendingTask();
+  assert.deepEqual(getTask().batches.map(batch => batch.phase), ['complete', 'skipped', 'queued']);
+  assert.equal(getTask().selectedBatch, 2);
+  assert.throws(() => skipPendingTask(), /不可跳过/);
+  assert.equal(canDiscardPendingTask(), true);
+  const taskId = getTask().id;
+  assert.equal(discardPendingTask('wrong-id'), false);
+  assert.equal(getTask().id, taskId);
+  assert.equal(discardPendingTask(taskId), true);
+  assert.equal(clearedSchedule, 1);
+  assert.equal(getTask(), null);
+  restoreTaskState();
+  assert.equal(getTask(), null);
+  // First committed batch and earlier deliberate skip remain intact; batch 3 was never excluded.
+  assert.deepEqual(books.book.map(entry => entry.name), ['总结0-23楼']);
+  assert.deepEqual(readArchive().excluded, [{ start: 24, end: 47 }]);
+  // Replan with a larger batchFloorCount and start a fresh round cleanly.
+  await updateSettings({ batchFloorCount: 50 });
+  const freshPlans = await computeSummaryPlans();
+  assert.equal(freshPlans.length, 1);
+  assert.equal(freshPlans[0].startFloor, 48);
+  globalThis.generateRaw = async () => '<summary_result>重排后的新批次</summary_result>';
+  assert.equal(await startSummaryProcess(), true);
+  assert.deepEqual(books.book.map(entry => entry.name), ['总结0-23楼', '总结48-71楼']);
+});
+
+test('stop, detach and crash restore normalize active child phases, set endedAt and preserve validated bodies', async () => {
+  await saveSettings({ ...FLOW_SETTINGS, enabled: true, triggerFloorCount: 70, keepFloorCount: 10, batchFloorCount: 20, parallelBatches: true, batchConcurrency: 2 });
+  seedFloors(70);
+  const resolvers = [];
+  globalThis.generateRaw = () => new Promise(resolve => resolvers.push(resolve));
+  const running = autoTriggerSummary();
+  await waitUntil(() => resolvers.length === 2);
+  assert(stopTask());
+  await running;
+  const stopped = getTask();
+  assert.equal(stopped.phase, 'stopped');
+  assert.equal(typeof stopped.endedAt, 'number');
+  assert.deepEqual(stopped.batches.map(batch => batch.phase), ['stopped', 'stopped', 'queued']);
+
+  // Simulate persisted running snapshot (crash/reload) with an already validated body and missing endedAt.
+  const key = contextKey();
+  const crashed = structuredClone(stopped);
+  crashed.running = true;
+  crashed.phase = 'validating';
+  crashed.endedAt = null;
+  crashed.batches[0].phase = 'saving';
+  crashed.batches[0].body = '已校验待保存正文';
+  crashed.batches[1].phase = 'generating';
+  patchSummaryStore({ summary_assistant_runtime: { [key]: crashed } });
+  restoreTaskState();
+  const recovered = getTask();
+  assert.equal(recovered.running, false);
+  assert.equal(recovered.phase, 'stopped');
+  assert.equal(typeof recovered.endedAt, 'number');
+  assert.deepEqual(recovered.batches.map(batch => batch.phase), ['stopped', 'stopped', 'queued']);
+  assert.equal(recovered.batches[0].body, '已校验待保存正文');
+
+  // Retrying should reuse the validated body for batch 0 (0 model calls) and generate batches 1 & 2.
+  let modelCalls = 0;
+  globalThis.generateRaw = async () => { modelCalls++; return '<summary_result>新生成正文</summary_result>'; };
+  assert.equal(await retryTask(), true);
+  assert.equal(modelCalls, 2);
+  assert.equal(books.book.find(entry => entry.name === recovered.batches[0].spec.entryName)?.content, '已校验待保存正文');
+});
+
+test('beginTask persistence failure preserves existing pending task without corrupting state', async () => {
+  await saveSettings(FLOW_SETTINGS);
+  seedFloors(10);
+  globalThis.generateRaw = async () => { throw Object.assign(Error('denied'), { status: 401 }); };
+  assert.equal(await executeSummary(0, 9, '总结0-9楼'), false);
+  const pending = getTask();
+  assert.equal(pending.phase, 'pending');
+  const originalReplace = globalThis.replaceVariables;
+  globalThis.replaceVariables = () => { throw new Error('storage full'); };
+  await assert.rejects(() => retryTask(), /storage full/);
+  globalThis.replaceVariables = originalReplace;
+  assert.equal(getTask().phase, 'pending');
+  assert.equal(getTask().id, pending.id);
+  assert.equal(canDiscardPendingTask(), true);
+});
+
+test('task originBook anchor blocks cross-book retry and skip, and paused binding avoids spawning empty pending tasks', async () => {
+  await saveSettings({ ...FLOW_SETTINGS, enabled: true, triggerFloorCount: 20, keepFloorCount: 5, batchFloorCount: 20 });
+  seedFloors(20);
+  globalThis.generateRaw = async () => { throw Object.assign(Error('denied'), { status: 401 }); };
+  assert.equal(await executeSummary(0, 9, '总结0-9楼'), false);
+  assert.equal(getTask().originBook, 'book');
+
+  // Switching book programmatically must prevent retry/skip from mutating book B.
+  books.other = [];
+  await bindWorldbookToChat('other');
+  await assert.rejects(() => retryTask(), /总结世界书已变更或解绑/);
+  assert.throws(() => skipPendingTask(), /总结世界书已变更/);
+  assert.deepEqual(readArchive('other').excluded, []);
+  assert.equal(discardPendingTask(), true);
+
+  // Explicitly unbinding pauses automatic creation and does not leave a fresh pending task.
+  await unbindWorldbookFromChat();
+  let calls = 0;
+  globalThis.generateRaw = async () => { calls++; return '<summary_result>不应运行</summary_result>'; };
+  await autoTriggerSummary();
+  assert.equal(calls, 0);
+  assert.equal(getTask(), null);
+  await assert.rejects(() => startSummaryProcess(), /已解绑/);
+  assert.equal(getTask(), null);
+});
+
+test('skip rejects saved visibility-pending batches and visibility retry verifies saved target entry', async () => {
+  await saveSettings(FLOW_SETTINGS);
+  seedFloors(4);
+  globalThis.generateRaw = async () => '<summary_result>已提交正文</summary_result>';
+  const originalSetChat = globalThis.setChatMessages;
+  globalThis.setChatMessages = async () => { throw new Error('visibility failed'); };
+  assert.equal(await executeSummary(0, 3, '总结0-3楼'), false);
+  assert.equal(getTask().phase, 'pending');
+  assert.equal(getTask().saved, true);
+  assert.throws(() => skipPendingTask(), /不可跳过|已保存/);
+  assert.deepEqual(readArchive().excluded, []);
+
+  // If the saved entry was edited outside the task, visibility retry must report a source
+  // conflict, keep saved=true so save-mode cannot overwrite external edits, and allow full regeneration.
+  globalThis.setChatMessages = originalSetChat;
+  books.book[0].content = '用户手动改写后的正文';
+  assert.equal(await retryTask(), false);
+  assert.equal(getTask().phase, 'pending');
+  assert.equal(getTask().errorKind, 'source');
+  assert.equal(getTask().saved, true);
+  assert.match(getTask().message, /不存在|已变化/);
+  assert.equal(await retryTask('save', '旧正文试图覆盖'), false);
+  assert.equal(books.book[0].content, '用户手动改写后的正文');
+  assert.equal(await retryTask(), true);
+  assert.equal(books.book.find(entry => entry.name === '总结0-3楼')?.content, '已提交正文');
+  assert.equal(getTask().phase, 'complete');
+});
+
+test('committed mega summary visibility conflict can regenerate from its disabled parents without re-enabling them', async () => {
+  await saveSettings(FLOW_SETTINGS);
+  seedFloors(6);
+  await upsertSummaryEntryByName('总结0-1楼', '普通一');
+  await upsertSummaryEntryByName('总结2-3楼', '普通二');
+  messages.forEach(message => { message.is_hidden = false; });
+  const originalSetChat = globalThis.setChatMessages;
+  globalThis.setChatMessages = async () => { throw new Error('mega visibility failed'); };
+  globalThis.generateRaw = async () => '<summary_result>初次大总结</summary_result>';
+  assert.equal(await executeMegaSummary(['总结0-1楼', '总结2-3楼'], '大总结0-3楼'), false);
+  assert.equal(getTask().phase, 'pending');
+  assert.equal(getTask().saved, true);
+  assert(books.book.find(entry => entry.name === '总结0-1楼').enabled === false);
+
+  globalThis.setChatMessages = originalSetChat;
+  books.book = books.book.filter(entry => entry.name !== '大总结0-3楼');
+  assert.equal(await retryTask(), false);
+  assert.equal(getTask().errorKind, 'source');
+  globalThis.generateRaw = async () => '<summary_result>重建后的大总结</summary_result>';
+  assert.equal(await retryTask(), true);
+  assert.equal(getTask().phase, 'complete');
+  assert.equal(books.book.find(entry => entry.name === '大总结0-3楼')?.content, '重建后的大总结');
+});
+
+test('migrating an empty book with stale deleted records never overwrites valid records in the destination book', async () => {
+  await saveSettings(FLOW_SETTINGS);
+  seedFloors(6);
+  books.bookA = [];
+  books.bookB = [];
+  await bindWorldbookToChat('bookA');
+  await upsertSummaryEntryByName('总结0-3楼', '旧书记录');
+  await deleteSummaryEntry('总结0-3楼');
+  // Edit source text and create a valid fresh summary in bookB.
+  messages[0].message = '<gametxt>改写后的剧情</gametxt>';
+  await bindWorldbookToChat('bookB');
+  await upsertSummaryEntryByName('总结0-3楼', '目标书有效记录');
+  const validBefore = (await getCoverage()).floors.size;
+  assert.equal(validBefore, 4);
+
+  await bindWorldbookToChat('bookA');
+  await migrateWorldbookEntries('bookA', 'bookB');
+  assert.equal(getActiveWorldbookName(), 'bookB');
+  assert.equal((await getCoverage()).floors.size, 4);
+  assert.deepEqual(await auditArchiveSources(), []);
+  assert.equal(books.bookB.find(entry => entry.name === '总结0-3楼').enabled, true);
+  assert.deepEqual(readArchive('bookB').excluded, [{ start: 0, end: 3 }]);
+});
+
+test('disabling an entry writes exclusion to the book actually modified even if binding switches mid-write', async () => {
+  await saveSettings(FLOW_SETTINGS);
+  seedFloors(4);
+  books.bookB = [];
+  await upsertSummaryEntryByName('总结0-3楼', '记录正文');
+  const origUpdate = globalThis.updateWorldbookWith;
+  globalThis.updateWorldbookWith = async (name, fn) => {
+    const res = await origUpdate(name, fn);
+    writeChatWorldbookBinding('bookB');
+    return res;
+  };
+  await setSummaryEntryEnabled('总结0-3楼', false);
+  globalThis.updateWorldbookWith = origUpdate;
+  assert.deepEqual(readArchive('book').excluded, [{ start: 0, end: 3 }]);
+  assert.deepEqual(readArchive('bookB').excluded, []);
+});
+
+test('committing a mega summary pins mapping and read-back to the target book if binding changes mid-write', async () => {
+  await saveSettings(FLOW_SETTINGS);
+  seedFloors(4);
+  books.bookB = [];
+  await upsertSummaryEntryByName('总结0-1楼', '普通一');
+  await upsertSummaryEntryByName('总结2-3楼', '普通二');
+  const origCreate = globalThis.createWorldbookEntries;
+  globalThis.createWorldbookEntries = async (name, entries) => {
+    const res = await origCreate(name, entries);
+    writeChatWorldbookBinding('bookB');
+    return res;
+  };
+  globalThis.generateRaw = async () => '<summary_result>大总结正文</summary_result>';
+  assert.equal(await executeMegaSummary(['总结0-1楼', '总结2-3楼'], '大总结0-3楼'), false);
+  globalThis.createWorldbookEntries = origCreate;
+  const { loadMegaSummaryMap } = await import('../src/summary/storage.js');
+  assert.deepEqual(await loadMegaSummaryMap('book'), { '大总结0-3楼': ['总结0-1楼', '总结2-3楼'] });
+  assert.deepEqual(await loadMegaSummaryMap('bookB'), {});
+  assert.equal(getTask().errorKind, 'source');
+});
+
+test('exclusion restoration normalizes ranges, handles disabled failure ordering and migrates exclusion-only books', async () => {
+  await saveSettings({ ...FLOW_SETTINGS, enabled: true, triggerFloorCount: 10, keepFloorCount: 2, batchFloorCount: 10 });
+  seedFloors(20);
+  assert.deepEqual(normalizeExcludedRanges([{ start: 5, end: 9 }, { start: 0, end: 4 }, { start: 2, end: 6 }]), [{ start: 0, end: 9 }]);
+
+  // Failed disable must not pollute archive.excluded.
+  await upsertSummaryEntryByName('总结0-9楼', '记录正文');
+  const origUpdate = globalThis.updateWorldbookWith;
+  globalThis.updateWorldbookWith = async () => { throw new Error('wb write failed'); };
+  await assert.rejects(() => setSummaryEntryEnabled('总结0-9楼', false), /wb write failed/);
+  globalThis.updateWorldbookWith = origUpdate;
+  assert.deepEqual(readArchive().excluded, []);
+
+  // Manual restore subtracts interval and makes floors plannable again.
+  chat[ARCHIVE_VAR_KEY] = { book: { records: {}, excluded: [{ start: 0, end: 5 }, { start: 6, end: 9 }, { start: 12, end: 15 }], megaExcluded: ['大总结0-9楼'] } };
+  assert.equal(restoreExcludedRange(2, 7, 'book'), true);
+  assert.deepEqual(readArchive().excluded, [{ start: 0, end: 1 }, { start: 8, end: 9 }, { start: 12, end: 15 }]);
+  assert.deepEqual(readArchive().megaExcluded, ['大总结0-9楼']);
+  assert.throws(() => restoreExcludedRange(0, 1, 'wrong-book'), /世界书已变化/);
+  assert.equal(clearExcludedRanges('book'), true);
+  assert.deepEqual(readArchive().excluded, []);
+  assert.deepEqual(readArchive().megaExcluded, ['大总结0-9楼']);
+
+  // Exclusion-only migration carries and deduplicates exclusions without entries.
+  books.emptyOld = [];
+  books.emptyNew = [];
+  await bindWorldbookToChat('emptyOld');
+  chat[ARCHIVE_VAR_KEY].emptyOld = { records: {}, excluded: [{ start: 0, end: 3 }, { start: 2, end: 5 }], megaExcluded: [] };
+  await migrateWorldbookEntries('emptyOld', 'emptyNew');
+  assert.deepEqual(readArchive('emptyNew').excluded, [{ start: 0, end: 5 }]);
 });

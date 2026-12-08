@@ -174,7 +174,7 @@ const buildPanelHtml = (settings) => `
             <p class="sa-hint">在 AI 回复结束后检查；为保留完整对话，可能多留一楼。</p>
             <div class="sa-batch-preview" data-batch-preview role="status" aria-live="polite"><p class="sa-preview-line">正在读取当前聊天…</p></div>
             <details class="sa-disclosure sa-batch-settings" data-batch-settings>
-              <summary><span>分批设置</span><span class="sa-disclosure-arrow" aria-hidden="true">⌄</span></summary>
+              <summary><span data-batch-settings-summary>分批设置 · 当前每批目标 ${settings.batchFloorCount} 楼</span><span class="sa-disclosure-arrow" aria-hidden="true">⌄</span></summary>
               <div class="sa-disclosure-content">
                 <div class="sa-row sa-row-pair"><div class="sa-pair-item"><span class="sa-label">每批目标楼层数</span><input class="sa-input" id="sa-batch-count" type="number" min="1" max="999" value="${settings.batchFloorCount}"></div></div>
                 <p class="sa-hint">适用于自动总结与立即总结；按完整 AI 回复收尾，实际楼层数会在目标附近浮动。</p>

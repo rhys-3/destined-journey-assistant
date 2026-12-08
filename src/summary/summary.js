@@ -1,11 +1,12 @@
 import { getSettings, getMegaSummaryMapping } from './storage.js';
-import { getCoverage, auditArchiveSources, applySummarizedFloorsVisibility, upsertSummaryEntryByName, upsertMegaSummaryEntry, isEntryDisabled } from './worldbook.js';
+import { getCoverage, auditArchiveSources, applySummarizedFloorsVisibility, upsertSummaryEntryByName, upsertMegaSummaryEntry, isEntryDisabled, getActiveWorldbookName } from './worldbook.js';
 import { validateResultBody } from './result.js';
 import { getRawMessages, processMessagesByTags, isSummaryDiscussion as isDiscussionMessage } from './messages.js';
 import { makeSummaryEntryName, makeMegaSummaryEntryName } from './utils.js';
 import { parseRange, excludeRange, consecutiveSummaries, recordValid, sameMegaParents, fingerprint } from './provenance.js';
-import { getTask, clearTask, updatePendingTask, taskBatchFields } from './taskState.js';
+import { getTask, clearTask, updatePendingTask, taskBatchFields, canDiscardPendingTask, resolveTaskOriginBook } from './taskState.js';
 import { getHost, captureContext, checkContext } from '../platform/lifecycle.js';
+import { BINDING_PAUSED_VAR_KEY } from '../platform/storage-keys.js';
 import { runSummaryTask } from './taskRunner.js';
 import { splitFloorBatches, batchTaskSpec, bridgeDiscussionGaps } from './batchPlan.js';
 
@@ -89,16 +90,46 @@ export async function retryTask(mode, body) {
   const previous = getTask(); if (!previous || previous.running) return;
   return runSummaryTask(previous.spec, { previous, mode, editedBody: body });
 }
-export function skipPendingTask() {
-  const task = getTask(); if (!task || task.running) return;
-  const index=task.selectedBatch??0,batch=task.batches?.[index],spec=batch?.spec??task.spec;
-  excludeRange(spec.entryName,{mega:spec.kind==='mega', parents:batch?.parents ?? task.parents});
-  if(task.batches?.length>1){
-    const batches=task.batches;batches[index].phase='skipped';
-    const next=batches.findIndex(item=>!['complete','skipped','paused'].includes(item.phase));
-    if(next>=0){updatePendingTask({...taskBatchFields(batches[next]),batches,selectedBatch:next,phase:'pending',message:'已跳过此批，其他批次可继续处理'});return;}
+export function discardPendingTask(expectedTaskId = null) {
+  const task = getTask();
+  if (!canDiscardPendingTask(task)) return false;
+  if (expectedTaskId != null && task.id !== expectedTaskId) return false;
+  clearTask();
+  getHost()?.clearQueuedAutoTrigger?.();
+  return true;
+}
+export function skipPendingTask(expectedTaskId = null, expectedIndex = null) {
+  const task = getTask();
+  if (!canDiscardPendingTask(task)) return false;
+  if (expectedTaskId != null && task.id !== expectedTaskId) return false;
+  const index = expectedIndex ?? (task.selectedBatch ?? 0);
+  const batch = task.batches?.[index];
+  if (task.batches?.length) {
+    if (!batch || ['queued', 'complete', 'skipped', 'paused'].includes(batch.phase) || batch.saved === true) {
+      throw new Error('当前批次不可跳过，请选择失败批次或取消本轮任务');
+    }
+  } else if (task.saved === true) {
+    throw new Error('当前总结已保存，请重试楼层隐藏或取消本轮任务');
+  }
+  const activeBook = getActiveWorldbookName();
+  const { book: originBook, conflict } = resolveTaskOriginBook(task);
+  if (!activeBook) throw new Error('当前聊天没有绑定总结世界书，请先取消本轮任务或重新绑定');
+  if (conflict || (originBook && originBook !== activeBook)) {
+    throw new Error('当前聊天的总结世界书已变更，请先取消本轮任务后重新开始');
+  }
+  const spec = batch?.spec ?? task.spec;
+  excludeRange(spec.entryName, { mega: spec.kind === 'mega', parents: batch?.parents ?? task.parents });
+  if (task.batches?.length > 1) {
+    const batches = task.batches;
+    batches[index].phase = 'skipped';
+    const next = batches.findIndex(item => !['complete', 'skipped', 'paused'].includes(item.phase));
+    if (next >= 0) {
+      updatePendingTask({ ...taskBatchFields(batches[next]), batches, selectedBatch: next, phase: 'pending', message: '已跳过此批，其他批次可继续处理' });
+      return true;
+    }
   }
   clearTask();
+  return true;
 }
 export async function startSummaryProcess() { const plans=await computeSummaryPlans();if(!plans.length)return showSummaryHint('当前没有可以总结的完整楼层范围');return runSummaryTask(batchTaskSpec(plans)); }
 export async function startCustomRangeSummaryProcess() {
@@ -128,6 +159,7 @@ export async function autoTriggerSummary() {
   const token = captureContext();
   await auditArchiveSources(); await applySummarizedFloorsVisibility(); checkContext(token);
   while (getSettings().enabled && !['pending','stopped'].includes(getTask()?.phase)) {
+    if (!getActiveWorldbookName() && getVariables({ type: 'chat' })?.[BINDING_PAUSED_VAR_KEY]) break;
     const mega = await computeMegaPlan(); checkContext(token);
     if (mega) { if (!await executeMegaSummary(mega.summaryNames, mega.entryName)) break; continue; }
     const plans = await computeSummaryPlans(); checkContext(token);

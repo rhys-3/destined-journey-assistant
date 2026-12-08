@@ -5,6 +5,8 @@ import { RUNTIME_VAR_KEY } from '../platform/storage-keys.js';
 import { NO_AI_BODY_MESSAGE } from './errorHandler.js';
 
 const RUNTIME_KEY = RUNTIME_VAR_KEY;
+const ACTIVE_BATCH_PHASES = new Set(['preparing', 'generating', 'retrying', 'validating', 'saving', 'visibility']);
+const TERMINAL_BATCH_PHASES = new Set(['complete', 'skipped', 'paused']);
 const listeners = new Set();
 let current = null;
 const copy = value => value == null ? null : structuredClone(value);
@@ -25,6 +27,50 @@ export function selectTaskBatch(index) {
 }
 export function taskRunning() { return !!getTask()?.running; }
 export function canStopTask(task = getTask()) { return !!task?.running && ['preparing', 'generating', 'retrying', 'validating'].includes(task.phase); }
+export function canDiscardPendingTask(task = getTask()) { return !!task && !task.running && ['pending', 'stopped'].includes(task.phase); }
+export function resolveTaskOriginBook(task) {
+  if (!task) return { book: null, conflict: false };
+  if (task.originBook) return { book: task.originBook, conflict: false };
+  const books = new Set([task.book, ...(task.batches ?? []).map(batch => batch?.book)].filter(Boolean));
+  if (books.size > 1) return { book: null, conflict: true };
+  return { book: [...books][0] ?? null, conflict: false };
+}
+function normalizeInterruptedTask(task, message, endedAt = Date.now()) {
+  if (!task) return false;
+  let changed = false;
+  if (task.running) {
+    task.running = false;
+    task.phase = 'stopped';
+    task.message = message;
+    changed = true;
+  }
+  if (task.phase === 'stopped' && task.endedAt == null) {
+    task.endedAt = endedAt;
+    changed = true;
+  }
+  if (task.phase === 'stopped' && Array.isArray(task.batches) && task.batches.length) {
+    for (const batch of task.batches) {
+      if (ACTIVE_BATCH_PHASES.has(batch?.phase)) {
+        batch.phase = 'stopped';
+        batch.message = message;
+        changed = true;
+      }
+    }
+    const currentSelected = task.batches[task.selectedBatch ?? 0];
+    let focus = task.selectedBatch ?? 0;
+    if (!currentSelected || TERMINAL_BATCH_PHASES.has(currentSelected.phase)) {
+      const nextIncomplete = task.batches.findIndex(batch => !TERMINAL_BATCH_PHASES.has(batch?.phase));
+      if (nextIncomplete >= 0) focus = nextIncomplete;
+    }
+    if (focus !== (task.selectedBatch ?? 0)) {
+      task.selectedBatch = focus;
+      changed = true;
+    }
+    const focused = task.batches[focus];
+    if (focused) Object.assign(task, taskBatchFields(focused));
+  }
+  return changed;
+}
 function publish() { setTaskRuntime(current?.key === contextKey() ? current : null); for (const listener of listeners) listener(getTask()); }
 export function subscribeTask(listener) { listeners.add(listener); listener(getTask()); return () => listeners.delete(listener); }
 function persist(task) {
@@ -36,6 +82,7 @@ function persist(task) {
 }
 export function restoreTaskState() {
   current = copy(readStore()[RUNTIME_KEY]?.[contextKey()] ?? null);
+  let normalized = false;
   if (current) {
     // Older tasks stored an empty material range as a request error.
     for (const item of [current, ...(current.batches ?? [])]) {
@@ -44,15 +91,20 @@ export function restoreTaskState() {
         item.message = NO_AI_BODY_MESSAGE;
       }
     }
+    if (current.running || current.phase === 'stopped') {
+      normalized = normalizeInterruptedTask(current, '上次任务已中断，可继续处理');
+    }
   }
-  if (current?.running) { current.running = false; current.phase = 'stopped'; current.message = '上次任务已中断，可继续处理'; persist(current); }
+  if (normalized) persist(current);
   publish();
 }
 export function beginTask(spec, previous = null) {
   if (taskRunning()) throw new Error('当前总结任务尚未结束');
-  current = { ...copy(previous), id: createUuid(), key: contextKey(), token: captureContext(), spec: copy(spec), phase: 'preparing', running: true, startedAt: Date.now(), endedAt: null, dismissedProgress: false, dismissedFinal: false, message: '', details: '', errorKind: null, attempt: 0 };
-  current.log = [{ at: current.startedAt, phase: 'preparing' }];
-  try { persist(current); } catch (error) { current.running = false; publish(); throw error; }
+  const prevOrigin = resolveTaskOriginBook(previous);
+  const candidate = { ...copy(previous), id: createUuid(), key: contextKey(), token: captureContext(), spec: copy(spec), originBook: previous?.originBook ?? prevOrigin.book ?? null, phase: 'preparing', running: true, startedAt: Date.now(), endedAt: null, dismissedProgress: false, dismissedFinal: false, message: '', details: '', errorKind: null, attempt: 0 };
+  candidate.log = [{ at: candidate.startedAt, phase: 'preparing' }];
+  persist(candidate);
+  current = candidate;
   publish();
   return copy(current);
 }
@@ -85,7 +137,9 @@ export function dismissTask() {
 export function stopTask() {
   if (!canStopTask()) return false;
   const task = current;
-  task.running = false; task.phase = 'stopped'; task.message = '本次已停止，等待手动继续'; task.endedAt = Date.now();
+  const now = Date.now();
+  task.endedAt = now;
+  normalizeInterruptedTask(task, '本次已停止，等待手动继续', now);
   try { persist(task); } finally { publish(); cancelOwnRequests(); }
   return true;
 }
@@ -102,7 +156,9 @@ export function clearTaskLog() {
 }
 export function detachTaskState() {
   if (current?.running && current.key === contextKey()) {
-    current.running = false; current.phase = 'stopped'; current.message = '聊天或预设已切换，任务已中断'; current.endedAt = Date.now();
+    const now = Date.now();
+    current.endedAt = now;
+    normalizeInterruptedTask(current, '聊天或预设已切换，任务已中断', now);
     try { persist(current); } catch { /* Previously persisted running state is recovered as interrupted on reload. */ }
   }
   current = null; publish();

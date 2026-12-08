@@ -4,8 +4,9 @@ import { buildSummaryPromptParams, buildMegaSummaryPromptParams } from './prompt
 import { prepareGeneration, sendPreparedGeneration } from './api.js';
 import { extractSummaryResult, validateResultBody, IncompleteSummaryError } from './result.js';
 import { sourcesMatch, fingerprint } from './provenance.js';
-import { beginTask, checkTask, updateTask, finishTask, getTask, taskRunning, waitForRetry, taskBatchFields } from './taskState.js';
+import { beginTask, checkTask, updateTask, finishTask, getTask, taskRunning, waitForRetry, taskBatchFields, resolveTaskOriginBook } from './taskState.js';
 import { getHost, cancelOwnRequests } from '../platform/lifecycle.js';
+import { BINDING_PAUSED_VAR_KEY } from '../platform/storage-keys.js';
 import { safeErrorDetails, extractHttpStatus, summaryRequestMessage, NO_AI_BODY_MESSAGE, WorldInfoContextError } from './errorHandler.js';
 
 const finished=batch=>['complete','skipped','paused'].includes(batch.phase);
@@ -17,7 +18,7 @@ function failure(error, stage, settings) {
     return { phase: 'pending', errorKind: 'worldInfo', message: '整理世界书上下文失败', details: error.details };
   }
   const details = safeErrorDetails(error, [settings.customApiKey]);
-  if (stage !== 'generating' && /来源|世界书已改变|原始总结/.test(error.message)) {
+  if (stage !== 'generating' && /来源|世界书已改变|原始总结|原总结条目/.test(error.message)) {
     return { phase: 'pending', errorKind: 'source', message: details, details };
   }
   let errorKind, message;
@@ -47,12 +48,20 @@ function failure(error, stage, settings) {
 }
 async function assertSources(task, batch) {
   checkTask(task);
-  if(batch.book&&batch.book!==getActiveWorldbookName())throw new Error('本聊天的总结世界书已改变，请重新生成');
-  if(!sourcesMatch(batch.sources))throw new Error('来源楼层或回复版本已变化，请重新生成');
-  const entries=await getWorldbookEntriesSafe();checkTask(task);
-  if(!(batch.parents??[]).every(parent=>entries.some(entry=>entry.name===parent.name&&fingerprint(entry.content)===parent.fingerprint)))throw new Error('原始总结已变化，请重新生成');
+  const activeBook = getActiveWorldbookName();
+  const expectedBook = batch.book || task.originBook || null;
+  if (expectedBook && expectedBook !== activeBook) throw new Error('本聊天的总结世界书已改变，请重新生成');
+  if (!sourcesMatch(batch.sources)) throw new Error('来源楼层或回复版本已变化，请重新生成');
+  const entries = await getWorldbookEntriesSafe(); checkTask(task);
+  if (batch.saved) {
+    const savedEntry = entries.find(entry => entry.name === batch.spec.entryName);
+    if (!savedEntry || (batch.body?.trim() && String(savedEntry.content ?? '').trim() !== batch.body.trim())) {
+      throw new Error('原总结条目已变化或不存在，请重新生成');
+    }
+  }
+  if (!(batch.parents ?? []).every(parent => entries.some(entry => entry.name === parent.name && fingerprint(entry.content) === parent.fingerprint))) throw new Error('原始总结已变化，请重新生成');
 }
-const retryMode=batch=>batch.saved?'visibility':batch.body&&!['request','format','source'].includes(batch.errorKind)?'save':'generate';
+const retryMode=batch=>batch.saved&&batch.errorKind!=='source'?'visibility':batch.body&&!['request','format','source'].includes(batch.errorKind)?'save':'generate';
 async function generateBatch(task, batch, settings, advance, mode, editedBody) {
   if(mode!=='generate'){
     advance(batch.saved?'visibility':'validating',{errorKind:null});
@@ -61,11 +70,23 @@ async function generateBatch(task, batch, settings, advance, mode, editedBody) {
     return;
   }
   const spec=batch.spec;
+  const wasSaved = batch.saved === true;
+  const prevParents = Array.isArray(batch.parents) ? structuredClone(batch.parents) : [];
   advance('preparing',{body:'',raw:'',saved:false,errorKind:null,details:''});
-  const params=spec.kind==='mega'?await buildMegaSummaryPromptParams(spec.summaryNames,spec.regenerate?spec.entryName:null,settings):await buildSummaryPromptParams(spec.startFloor,spec.endFloor,settings);
+  const params=spec.kind==='mega'
+    ? await buildMegaSummaryPromptParams(spec.summaryNames,(spec.regenerate||wasSaved)?spec.entryName:null,settings)
+    : await buildSummaryPromptParams(spec.startFloor,spec.endFloor,settings);
   checkTask(task);
+  if (spec.kind === 'mega' && wasSaved && !spec.regenerate) {
+    if (prevParents.length && !prevParents.every(parent => params.parents.some(item => item.name === parent.name && item.fingerprint === parent.fingerprint))) {
+      throw new Error('原始总结已变化，请重新生成');
+    }
+    spec.regenerate = true;
+  }
   const prepared=await prepareGeneration(params,settings);checkTask(task);
-  advance('generating',{book:getActiveWorldbookName(),sources:params.sources,parents:params.parents,resultFormat:prepared.resultFormat});
+  const currentBook = getActiveWorldbookName();
+  if (task.originBook && currentBook !== task.originBook) throw new Error('本聊天的总结世界书已改变，请重新生成');
+  advance('generating',{book:task.originBook || currentBook,sources:params.sources,parents:params.parents,resultFormat:prepared.resultFormat});
   for(let attempt=0;attempt<2;attempt++){
     advance('generating',{attempt:attempt+1,raw:''});
     try{
@@ -84,29 +105,41 @@ async function commitBatch(task, batch, advance) {
   await assertSources(task,batch);
   if(!batch.saved){
     advance('saving',{message:''});
-    await commitArchiveEntry(batch.spec.entryName,batch.body,{taskId:task.id,sources:batch.sources,parents:batch.parents,summaryNames:batch.spec.summaryNames??[]});checkTask(task);
+    await commitArchiveEntry(batch.spec.entryName,batch.body,{taskId:task.id,sources:batch.sources,parents:batch.parents,summaryNames:batch.spec.summaryNames??[],expectedBook:batch.book||task.originBook||null});checkTask(task);
     advance('visibility',{saved:true});
   }else advance('visibility');
+  const targetBook = batch.book || task.originBook || null;
+  if (targetBook && targetBook !== getActiveWorldbookName()) throw new Error('本聊天的总结世界书已改变，请重新生成');
   await applySummarizedFloorsVisibility({taskId:task.id});checkTask(task);
   advance('complete',{saved:true,errorKind:null,details:'',raw:'',message:'总结已保存'});
 }
 
 export async function runSummaryTask(spec, {previous=null, mode, editedBody, automatic=false}={}) {
   if(taskRunning())throw new Error('当前总结任务尚未结束');
-  if(!previous&&['pending','stopped'].includes(getTask()?.phase))throw new Error('请先在任务详情中重试或跳过待处理批次');
+  if(!previous&&['pending','stopped'].includes(getTask()?.phase))throw new Error('当前还有未完成的总结任务，请先在任务详情中继续、跳过或取消本轮任务');
+  const initialBook=getActiveWorldbookName();
+  if(!previous&&!initialBook&&getVariables({type:'chat'})?.[BINDING_PAUSED_VAR_KEY])throw new Error('本聊天已解绑，请先绑定独立总结世界书');
+  if(previous){
+    const {book:originBook,conflict}=resolveTaskOriginBook(previous);
+    if(conflict||(originBook&&originBook!==initialBook))throw new Error('当前聊天的总结世界书已变更或解绑，请先取消本轮任务后重新开始');
+  }
   const settings=getSettings(),specs=spec.kind==='batch'?spec.batches:[spec];
   const batches=previous?.batches?structuredClone(previous.batches):specs.map(item=>({spec:item,phase:'queued',...taskBatchFields(previous)}));
   const selected=previous?.selectedBatch??0;
   if(mode&&batches[selected])batches[selected].phase='queued';
   const task=beginTask(spec,previous),multiple=batches.length>1;
+  if(!task.originBook&&initialBook)task.originBook=initialBook;
   let activeIndex=selected;
   const change=(index,phase,patch={},parentPhase)=>{
     activeIndex=index;Object.assign(batches[index],patch,{phase});
     return updateTask(task,{...taskBatchFields(batches[index]),batches,selectedBatch:index,phase:parentPhase??phase,message:multiple?`已完成 ${batches.filter(batch=>batch.phase==='complete').length} / ${batches.length} 批`:batches[index].message??''},{save:true});
   };
   try{
-    updateTask(task,{batches,selectedBatch:selected},{save:true});
+    updateTask(task,{originBook:task.originBook,batches,selectedBatch:selected},{save:true});
     await ensureWorldbookExists({taskId:task.id});checkTask(task);
+    const boundBook=getActiveWorldbookName();
+    if(task.originBook&&task.originBook!==boundBook)throw new Error('当前聊天的总结世界书已变更或解绑，请先取消本轮任务后重新开始');
+    if(!task.originBook&&boundBook){task.originBook=boundBook;updateTask(task,{originBook:boundBook},{save:true});}
     await auditArchiveSources({taskId:task.id});checkTask(task);
     const pending=batches.map((batch,index)=>finished(batch)||mode&&index!==selected?-1:index).filter(index=>index>=0);
     const concurrency=settings.parallelBatches?settings.batchConcurrency:1;

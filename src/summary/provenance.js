@@ -1,4 +1,4 @@
-import { writeVariableKeys } from '../platform/lifecycle.js';
+import { writeVariableKeys, assertRecordWritable } from '../platform/lifecycle.js';
 import { CONFIG } from './config.js';
 import { parseSummaryEntryName, parseMegaSummaryEntryName } from './utils.js';
 import { ARCHIVE_VAR_KEY } from '../platform/storage-keys.js';
@@ -56,14 +56,62 @@ export function sameMegaParents(excluded, name, parents, archive) {
   return saved.parents.length === parents.length && parents.every(parent =>
     saved.parents.some(item => item.name === parent.name && item.fingerprint === parent.fingerprint));
 }
-export function excludeRange(name, { mega = false, parents } = {}) {
-  const archive = readArchive(), range = parseRange(name);
+export function normalizeExcludedRanges(ranges) {
+  const valid = (Array.isArray(ranges) ? ranges : [])
+    .filter(item => item && Number.isInteger(item.start) && Number.isInteger(item.end) && item.start >= 0 && item.end >= item.start)
+    .map(({ start, end }) => ({ start, end }))
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged = [];
+  for (const range of valid) {
+    const prev = merged.at(-1);
+    if (prev && range.start <= prev.end + 1) prev.end = Math.max(prev.end, range.end);
+    else merged.push({ ...range });
+  }
+  return merged;
+}
+export function subtractExcludedRange(ranges, start, end) {
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start > end) return Array.isArray(ranges) ? structuredClone(ranges) : [];
+  return (Array.isArray(ranges) ? ranges : []).flatMap(item => {
+    if (!item || item.end < start || item.start > end) return item ? [{ ...item }] : [];
+    const remainder = [];
+    if (item.start < start) remainder.push({ start: item.start, end: start - 1 });
+    if (item.end > end) remainder.push({ start: end + 1, end: item.end });
+    return remainder;
+  });
+}
+export function excludeRange(name, { mega = false, parents, book } = {}) {
+  const targetBook = book ?? getVariables({ type: 'chat' })?.[CONFIG.CHAT_WB_VAR_KEY];
+  const archive = readArchive(targetBook), range = parseRange(name);
   if (mega) {
     const signature = { name, parents: parents ?? archive.records[name]?.parents ?? [] };
     if (!archive.megaExcluded.some(item => sameMegaParents(item, name, signature.parents, archive))) archive.megaExcluded.push(signature);
   }
   else if (range && !archive.excluded.some(item => item.start === range.start && item.end === range.end)) archive.excluded.push(range);
-  writeArchive(archive);
+  writeArchive(archive, targetBook);
+}
+export function restoreExcludedRange(start, end, expectedBook = null) {
+  assertRecordWritable();
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end) throw new Error('排除楼层范围无效');
+  const activeBook = getVariables({ type: 'chat' })?.[CONFIG.CHAT_WB_VAR_KEY];
+  if (!activeBook) throw new Error('当前聊天没有绑定总结世界书');
+  if (expectedBook && activeBook !== expectedBook) throw new Error('当前聊天的总结世界书已变化，请刷新后再试');
+  const archive = readArchive(activeBook);
+  const nextExcluded = subtractExcludedRange(archive.excluded, start, end);
+  if (JSON.stringify(nextExcluded) === JSON.stringify(archive.excluded)) return false;
+  archive.excluded = nextExcluded;
+  writeArchive(archive, activeBook);
+  return true;
+}
+export function clearExcludedRanges(expectedBook = null) {
+  assertRecordWritable();
+  const activeBook = getVariables({ type: 'chat' })?.[CONFIG.CHAT_WB_VAR_KEY];
+  if (!activeBook) throw new Error('当前聊天没有绑定总结世界书');
+  if (expectedBook && activeBook !== expectedBook) throw new Error('当前聊天的总结世界书已变化，请刷新后再试');
+  const archive = readArchive(activeBook);
+  if (!archive.excluded.length) return false;
+  archive.excluded = [];
+  writeArchive(archive, activeBook);
+  return true;
 }
 export function consecutiveSummaries(names, { discussionIds = null } = {}) {
   const parsed = [...new Set(names)].map(name => ({ name, ...parseSummaryEntryName(name) })).sort((a, b) => a.start - b.start);

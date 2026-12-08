@@ -27,6 +27,11 @@ function ownsLoadedPreset() {
   const markers = FLAVOR.id === 'prime' ? ['900cb71c-f6a6-441f-a78c-056ddfc8db10'] : FLAVOR.ownPresetPromptIds;
   return presetBelongsToFlavor(readPreset('in_use'), markers);
 }
+function clearQueuedAutoTrigger() {
+  queued = false;
+  clearTimeout(queueTimer);
+  queueTimer = null;
+}
 function schedule() {
   if (!activePreset || bindingState !== 'ready') return;
   queued=true; if(queueTimer || isBusy())return;
@@ -106,7 +111,7 @@ export async function migrate() {
   }
 }
 export async function initialize(host) {
-  configureRuntime({...host,remount,flush,busy: value => {host.busy?.(value);taskView?.refresh();if(!value){refresh();if(queued)schedule();}}});
+  configureRuntime({...host,remount,flush,clearQueuedAutoTrigger,busy: value => {host.busy?.(value);taskView?.refresh();if(!value){refresh();if(queued)schedule();}}});
   activePreset = ownsLoadedPreset();
   bindingState = 'pending';
   try { if (activePreset) { await migrate(); await loadSettings(); } }

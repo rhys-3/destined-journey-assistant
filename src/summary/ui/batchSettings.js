@@ -95,6 +95,13 @@ function syncBatchControls(panel) {
   const parallel = panel.querySelector('#sa-parallel-batches').checked;
   panel.querySelector('#sa-batch-concurrency').disabled = !parallel;
   panel.querySelector('[data-batch-history-hint]').hidden = !parallel;
+  const summary = panel.querySelector('[data-batch-settings-summary]');
+  if (summary) {
+    const target = panel.querySelector('#sa-batch-count')?.valueAsNumber;
+    summary.textContent = Number.isInteger(target) && target >= 1 && target <= 999
+      ? `分批设置 · 当前每批目标 ${target} 楼`
+      : '分批设置';
+  }
 }
 
 export function bindBatchSettings(panel) {

@@ -175,10 +175,10 @@ const getMegaSummaryMap = errorCatched(async () => {
   return await loadMegaSummaryMap();
 });
 
-const setMegaSummaryMapping = errorCatched(async (megaSummaryName, summaryNames) => {
-  const map = await loadMegaSummaryMap();
+const setMegaSummaryMapping = errorCatched(async (megaSummaryName, summaryNames, book) => {
+  const map = await loadMegaSummaryMap(book);
   map[megaSummaryName] = Array.isArray(summaryNames) ? [...summaryNames] : [];
-  await saveMegaSummaryMap(map);
+  await saveMegaSummaryMap(map, book);
 });
 
 const getMegaSummaryMapping = errorCatched(async (megaSummaryName) => {

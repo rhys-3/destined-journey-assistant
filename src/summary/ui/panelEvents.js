@@ -21,7 +21,9 @@ import { clampInt, escapeHtml, parseSummaryEntryName, makeMegaSummaryEntryName }
 import { getKeyForUrl, getSettings, updateSettings, resetSettings, getMegaSummaryMap, deleteMegaSummaryMapping } from '../storage.js';
 import { fetchModelList } from '../api.js';
 import { generateDefaultWorldbookName, getActiveWorldbookName, isChatWorldbookBound, bindWorldbookToChat, unbindWorldbookFromChat, migrateWorldbookEntries, getWorldbookEntriesSafe, applySummarizedFloorsVisibility, upsertSummaryEntryByName, deleteSummaryEntry, getAllSummaryEntriesForDisplay, restoreMegaSummaryToSummaries, deactivateMegaSummaryEntry, activateMegaSummaryEntry, getAllMegaSummaryEntriesForDisplay } from '../worldbook.js';
-import { startSummaryProcess, startCustomRangeSummaryProcess, regenerateAndReplaceEntry, executeMegaSummary, regenerateAndReplaceMegaEntry } from '../summary.js';
+import { startSummaryProcess, startCustomRangeSummaryProcess, regenerateAndReplaceEntry, executeMegaSummary, regenerateAndReplaceMegaEntry, discardPendingTask } from '../summary.js';
+import { getTask, canDiscardPendingTask, resolveTaskOriginBook } from '../taskState.js';
+import { restoreExcludedRange, clearExcludedRanges } from '../provenance.js';
 import {
   renderBlocks,
   TAIL_MODE_HELP,
@@ -805,8 +807,8 @@ const refreshStatus = async (panel) => {
       refreshFloorBrowser(panel);
       refreshDiscussionRecords(panel);
       const table=visibility.querySelector('.sa-floor-table-wrap');if(table)table.scrollTop=scroll;
-      applyBusyRules(panel);
     }
+    applyBusyRules(panel);
     const hint=panel.querySelector('[data-binding-hint]');
     if(hint) hint.textContent=isChatWorldbookBound()?`本聊天总结书：${getActiveWorldbookName()}`:getVariables({type:'chat'})?.[BINDING_PAUSED_VAR_KEY]?'已主动解绑；重新绑定后可继续总结。':'未绑定世界书：首次总结时将自动创建并绑定本聊天的独立总结书。';
   } catch (err) {
@@ -999,7 +1001,55 @@ const bindPanelEvents = (overlay, initialSettings, reconcileBinding) => {
       await refreshStatus(overlay);
     }));
 
+  // ---- 已排除楼层恢复 ----
+  overlay.querySelector('#sa-status-info')?.addEventListener('click', event => {
+    const button = event.target.closest('[data-action="restore-excluded"],[data-action="restore-all-excluded"]');
+    if (!button) return;
+    actionListener(async () => {
+      const token = captureContext();
+      const action = button.dataset.action;
+      const book = button.dataset.book || getActiveWorldbookName();
+      const start = Number(button.dataset.start), end = Number(button.dataset.end);
+      const rangeLabel = action === 'restore-all-excluded' ? '全部已排除楼层' : `#${start}—#${end}`;
+      const confirmed = await SillyTavern.callGenericPopup(
+        `确定要将 ${rangeLabel} 恢复为待总结吗？\n\n恢复后，这些未覆盖的楼层将重新参与后续自动总结与立即总结。`,
+        SillyTavern.POPUP_TYPE.CONFIRM,
+        undefined,
+        { okButton: '恢复待总结', cancelButton: '取消' },
+      );
+      if (confirmed !== SillyTavern.POPUP_RESULT.AFFIRMATIVE) return;
+      checkContext(token);
+      const changed = action === 'restore-all-excluded'
+        ? clearExcludedRanges(book)
+        : restoreExcludedRange(start, end, book);
+      await refreshStatus(overlay);
+      await refreshBatchPreview(overlay);
+      feedback.success(changed ? `已恢复 ${rangeLabel} 为待总结` : '对应排除记录已不存在');
+    })();
+  });
+
   // ---- 世界书绑定/解绑/迁移 ----
+  const pendingTaskForBookChange = (targetBook = null) => {
+    const task = getTask();
+    if (!canDiscardPendingTask(task)) return null;
+    if (targetBook !== null) {
+      const { book: originBook, conflict } = resolveTaskOriginBook(task);
+      const effectiveBook = originBook || getActiveWorldbookName() || null;
+      if (!conflict && (!effectiveBook || effectiveBook === targetBook)) return null;
+    }
+    return task;
+  };
+  const clearPendingAfterBookChange = (taskId, token) => {
+    if (!taskId) return true;
+    checkContext(token);
+    try {
+      discardPendingTask(taskId);
+      return true;
+    } catch (error) {
+      feedback.warning(`世界书操作已完成，但未完成任务未能自动清理：${error.message}。请在任务卡片点击「取消本轮任务」。`);
+      return false;
+    }
+  };
   const refreshWbBindStatus = () => {
     const statusEl = overlay.querySelector("#sa-wb-bind-status");
     if (statusEl) {
@@ -1049,35 +1099,34 @@ const bindPanelEvents = (overlay, initialSettings, reconcileBinding) => {
   overlay
     .querySelector("#sa-bind-worldbook")
     ?.addEventListener("click", actionListener(async () => {
+      const token = captureContext();
       const selectVal = overlay.querySelector("#sa-wb-select")?.value?.trim();
       const inputVal = overlay.querySelector("#sa-new-wb-name")?.value?.trim();
       const name = inputVal || selectVal;
-      if (!name) {
-        const autoName = generateDefaultWorldbookName();
-        try {
-          await bindWorldbookToChat(autoName);
-          refreshWbBindStatus();
-          await loadWbSelect();
-          await refreshEntryList(overlay);
-          await refreshStatus(overlay);
-          feedback.success(`已自动创建并绑定世界书: "${autoName}"`);
-        } catch (err) {
-          feedback.error(`绑定失败: ${err.message}`);
-        }
-        return;
-      }
-      if (isChatWorldbookBound() && getActiveWorldbookName() === name) {
+      const isAuto = !name;
+      const targetName = isAuto ? generateDefaultWorldbookName() : name;
+      if (!isAuto && isChatWorldbookBound() && getActiveWorldbookName() === targetName) {
         feedback.info("当前聊天已绑定该世界书");
         return;
       }
+      const pendingTask = pendingTaskForBookChange(targetName);
+      if (pendingTask) {
+        const cfm = await SillyTavern.callGenericPopup(
+          `当前存在未完成的总结任务，切换绑定到世界书「${escapeHtml(targetName)}」后将一并取消该任务（不会排除未完成楼层）。\n\n确定继续吗？`,
+          SillyTavern.POPUP_TYPE.CONFIRM,
+        );
+        if (cfm !== SillyTavern.POPUP_RESULT.AFFIRMATIVE) return;
+        checkContext(token);
+      }
       try {
-        await bindWorldbookToChat(name);
+        await bindWorldbookToChat(targetName);
+        const cleared = clearPendingAfterBookChange(pendingTask?.id, token);
         refreshWbBindStatus();
         await loadWbSelect();
-        overlay.querySelector("#sa-new-wb-name").value = "";
+        if (!isAuto) overlay.querySelector("#sa-new-wb-name").value = "";
         await refreshEntryList(overlay);
         await refreshStatus(overlay);
-        feedback.success(`已绑定世界书: "${name}"`);
+        if (cleared) feedback.success(isAuto ? `已自动创建并绑定世界书: "${targetName}"` : `已绑定世界书: "${targetName}"`);
       } catch (err) {
         feedback.error(`绑定失败: ${err.message}`);
       }
@@ -1086,22 +1135,27 @@ const bindPanelEvents = (overlay, initialSettings, reconcileBinding) => {
   overlay
     .querySelector("#sa-unbind-worldbook")
     ?.addEventListener("click", actionListener(async () => {
+      const token = captureContext();
       if (!isChatWorldbookBound()) {
         feedback.info("当前聊天未绑定世界书");
         return;
       }
       const currentName = getActiveWorldbookName();
+      const pendingTask = pendingTaskForBookChange();
       const cfm = await SillyTavern.callGenericPopup(
-        `确定要解绑世界书「${escapeHtml(currentName)}」吗？\n解绑后世界书不会被删除，但不再对当前聊天生效。`,
+        `确定要解绑世界书「${escapeHtml(currentName)}」吗？\n解绑后世界书不会被删除，但不再对当前聊天生效。` +
+          (pendingTask ? '\n\n当前还有未完成的总结任务，解绑后将一并取消该任务（不会排除未完成楼层）。' : ''),
         SillyTavern.POPUP_TYPE.CONFIRM,
       );
       if (cfm !== SillyTavern.POPUP_RESULT.AFFIRMATIVE) return;
+      checkContext(token);
       try {
         await unbindWorldbookFromChat();
+        const cleared = clearPendingAfterBookChange(pendingTask?.id, token);
         refreshWbBindStatus();
         await refreshEntryList(overlay);
         await refreshStatus(overlay);
-        feedback.success(`已解绑世界书: "${currentName}"`);
+        if (cleared) feedback.success(`已解绑世界书: "${currentName}"`);
       } catch (err) {
         feedback.error(`解绑失败: ${err.message}`);
       }
@@ -1110,6 +1164,7 @@ const bindPanelEvents = (overlay, initialSettings, reconcileBinding) => {
   overlay
     .querySelector("#sa-switch-worldbook")
     ?.addEventListener("click", actionListener(async () => {
+      const token = captureContext();
       if (!isChatWorldbookBound()) {
         feedback.warning("当前聊天未绑定世界书，请先绑定");
         return;
@@ -1126,20 +1181,24 @@ const bindPanelEvents = (overlay, initialSettings, reconcileBinding) => {
         feedback.info("目标世界书与当前相同，无需迁移");
         return;
       }
+      const pendingTask = pendingTaskForBookChange(newName);
       const cfm = await SillyTavern.callGenericPopup(
-        `确定要将总结条目从「${escapeHtml(oldName)}」迁移到「${escapeHtml(newName)}」吗？\n迁移后当前聊天将绑定到新世界书。`,
+        `确定要将总结条目从「${escapeHtml(oldName)}」迁移到「${escapeHtml(newName)}」吗？\n迁移后当前聊天将绑定到新世界书。` +
+          (pendingTask ? '\n\n当前还有未完成的总结任务，迁移后将一并取消该任务（已保存的条目会随迁移保留，不会排除未完成楼层）。' : ''),
         SillyTavern.POPUP_TYPE.CONFIRM,
       );
       if (cfm !== SillyTavern.POPUP_RESULT.AFFIRMATIVE) return;
+      checkContext(token);
       try {
         feedback.info("正在迁移世界书...");
         await migrateWorldbookEntries(oldName, newName);
+        const cleared = clearPendingAfterBookChange(pendingTask?.id, token);
         refreshWbBindStatus();
         await loadWbSelect();
         overlay.querySelector("#sa-new-wb-name").value = "";
         await refreshEntryList(overlay);
         await refreshStatus(overlay);
-        feedback.success(`已迁移到世界书「${newName}」`);
+        if (cleared) feedback.success(`已迁移到世界书「${newName}」`);
       } catch (err) {
         feedback.error(`迁移失败: ${err.message}`);
       }
@@ -1400,7 +1459,22 @@ const bindPanelEvents = (overlay, initialSettings, reconcileBinding) => {
   for(const id of ['sa-temperature','sa-max-tokens'])overlay.querySelector('#'+id+'-mode').addEventListener('change',event=>{overlay.querySelector('#'+id).disabled=event.target.value==='follow';});
   overlay.querySelector('#sa-api-model').addEventListener('change',e=>{overlay.querySelector('#sa-api-model-manual').value=e.target.value;autoSave();});
   overlay.querySelector('#sa-view-worldbook').onclick=uiListener(async()=>getHost().viewText('本聊天的总结记忆',(await getWorldbookEntriesSafe()).filter(entry=>parseSummaryEntryName(entry.name)||parseMegaSummaryEntryName(entry.name)).map(entry=>'['+entry.name+']\n'+entry.content).join('\n\n')));
-  overlay.querySelector('#sa-delete-worldbook').onclick=actionListener(async()=>{const name=getActiveWorldbookName();if(!name)return;const confirmed=await SillyTavern.callGenericPopup('确定删除本聊天的总结世界书「'+escapeHtml(name)+'」？如包含其他条目，只清理总结记录。',SillyTavern.POPUP_TYPE.CONFIRM);if(confirmed!==SillyTavern.POPUP_RESULT.AFFIRMATIVE)return;const result=await deleteBoundSummaryBook();await loadWbSelect();await refreshEntryList(overlay);await refreshMegaEntryList(overlay);await refreshStatus(overlay);feedback.success(result?.keptOtherEntries?'总结记录已清理，其他世界书条目已保留':'总结世界书已删除');});
+  overlay.querySelector('#sa-delete-worldbook').onclick=actionListener(async()=>{
+    const token=captureContext();
+    const name=getActiveWorldbookName();if(!name)return;
+    const pendingTask=pendingTaskForBookChange();
+    const confirmed=await SillyTavern.callGenericPopup(
+      '确定删除本聊天的总结世界书「'+escapeHtml(name)+'」？如包含其他条目，只清理总结记录。' +
+        (pendingTask ? '\n\n当前还有未完成的总结任务，删除后将一并取消该任务（不会排除未完成楼层）。' : ''),
+      SillyTavern.POPUP_TYPE.CONFIRM,
+    );
+    if(confirmed!==SillyTavern.POPUP_RESULT.AFFIRMATIVE)return;
+    checkContext(token);
+    const result=await deleteBoundSummaryBook();
+    const cleared=clearPendingAfterBookChange(pendingTask?.id, token);
+    await loadWbSelect();await refreshEntryList(overlay);await refreshMegaEntryList(overlay);await refreshStatus(overlay);
+    if(cleared)feedback.success(result?.keptOtherEntries?'总结记录已清理，其他世界书条目已保留':'总结世界书已删除');
+  });
 };
 
 export { actionListener, _panelEl, showSettingsPopup, collectBlocksFromPanel, collectSettingsFromPanel, _draggedBlockId, rerenderBlocks, addNewBlock, deleteBlock, resetBlocks, viewEditEntry, bindBlockEventsForContainer, bindBlockEvents, handleEntryAction, refreshEntryList, bindMegaSelectionLogic, updateSelectionCount, addSelectionControls, handleMegaEntryAction, refreshMegaEntryList, refreshStatus, bindPanelEvents };

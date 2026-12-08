@@ -9,14 +9,14 @@ module.exports=async(cdp,evaluate,{click,fill,choose,check,pause,confirm,cancel}
   await click('.sa-tab-item[data-tab="settings"]');await click('[data-sub-nav="core"]');
   await pause(200);
   await check('三个字段改为启动楼层、保留楼层与每批目标楼层数','(()=>{const labels=[...ui.shadow.querySelectorAll("[data-sub-pane=core] .sa-label")].map(item=>item.textContent);return labels.includes("未总结消息达到多少楼时启动")&&labels.includes("至少保留最近多少楼")&&labels.includes("每批目标楼层数");})()');
-  await check('目标楼层数与并发默认收在折叠的分批设置里','(()=>{const fold=ui.shadow.querySelector("[data-batch-settings]");return !!fold&&!fold.open&&!!fold.querySelector("#sa-batch-count")&&!fold.querySelector("#sa-batch-count").checkVisibility();})()');
+  await check('目标楼层数与并发默认收在折叠的分批设置里','(()=>{const fold=ui.shadow.querySelector("[data-batch-settings]");return !!fold&&!fold.open&&fold.querySelector("[data-batch-settings-summary]").textContent.includes("当前每批目标 20 楼")&&!!fold.querySelector("#sa-batch-count")&&!fold.querySelector("#sa-batch-count").checkVisibility();})()');
   await check('实际聊天预览取代固定 trigger-keep 文案','(()=>{const text=ui.shadow.querySelector("[data-batch-preview]").textContent;return /未总结 \\d+ 楼/.test(text)&&!text.includes("每批不超过")&&!text.includes("本轮处理");})()');
   await click('[data-batch-settings] > summary');await pause(60);
   await check('展开分批设置后目标楼层数与并发可编辑','(()=>{const fold=ui.shadow.querySelector("[data-batch-settings]");return fold.open&&fold.querySelector("#sa-batch-count").getBoundingClientRect().height>0&&!!fold.querySelector("#sa-batch-concurrency");})()');
   await choose('#sa-batch-preset','with-summary');await pause(900);
   await check('摘要推荐为 50/10，目标楼层数保持独立','ui.summary.capture().triggerFloorCount===50&&ui.summary.capture().keepFloorCount===10&&ui.summary.capture().batchFloorCount===20');
   await fill('#sa-batch-count','30');await pause(900);
-  await check('调整每批目标楼层数后仍保留批次方案','ui.summary.capture().batchFloorCount===30&&ui.summary.capture().batchPreset==="with-summary"');
+  await check('调整每批目标楼层数后仍保留批次方案','ui.summary.capture().batchFloorCount===30&&ui.summary.capture().batchPreset==="with-summary"&&ui.shadow.querySelector("[data-batch-settings-summary]").textContent.includes("当前每批目标 30 楼")');
   await choose('#sa-batch-preset','without-summary');await pause(900);
   await check('无摘要推荐为 20/5，不覆盖目标楼层数','ui.summary.capture().triggerFloorCount===20&&ui.summary.capture().keepFloorCount===5&&ui.summary.capture().batchFloorCount===30');
   await fill('#sa-trigger-count','35');await pause(900);
@@ -114,7 +114,7 @@ module.exports=async(cdp,evaluate,{click,fill,choose,check,pause,confirm,cancel}
   await evaluate(`(async()=>{messages=usabilityBefore.messages;chatVars=usabilityBefore.chatVars;books=usabilityBefore.books;globalBooks=usabilityBefore.globalBooks;window.generateRaw=usabilityBefore.generate;await ui.summary.apply(usabilityBefore.settings);ui.render();})()`);await pause(100);
   await evaluate(`(async()=>{const spec=(start,end)=>({kind:"normal",startFloor:start,endFloor:end,entryName:"总结"+start+"-"+end+"楼",regenerate:false});const specs=[spec(0,19),spec(20,39)];const task=uiTaskState.beginTask({kind:"batch",startFloor:0,endFloor:39,batches:specs});uiTaskState.finishTask(task,{phase:"pending",message:"旧任务等待处理",batches:specs.map(item=>({spec:item,phase:"queued"})),selectedBatch:0});ui.state.activeTab="summary";ui.render();await ui.summary.refresh();})()`);await pause(120);
   await click('.sa-tab-item[data-tab="status"]');
-  await check('旧任务没有实际楼层数时只显示编号范围，不按讨论缺口虚报','(()=>{const title=ui.shadow.querySelector("[data-task-title]").textContent,buttons=[...ui.shadow.querySelectorAll("[data-task-batch]")].map(item=>item.textContent);return buttons.length===2&&buttons[0].includes("第 1 批 · #0—#19")&&buttons[1].includes("第 2 批 · #20—#39")&&!buttons.some(text=>text.includes(" 楼 · #"))&&title.includes("#0—#39")&&!title.includes(" 楼 · #")&&ui.shadow.querySelector("[data-task-retention]").hidden;})()');
+  await check('旧任务没有实际楼层数时只显示编号范围，不按讨论缺口虚报','(()=>{const title=ui.shadow.querySelector("[data-task-title]").textContent,batchesHeader=ui.shadow.querySelector("[data-task-batches] > div").textContent,buttons=[...ui.shadow.querySelectorAll("[data-task-batch]")].map(item=>item.textContent);return buttons.length===2&&buttons[0].includes("第 1 批 · #0—#19")&&buttons[1].includes("第 2 批 · #20—#39")&&!buttons.some(text=>text.includes(" 楼 · #"))&&title.includes("第 1 批")&&title.includes("#0—#19")&&!title.includes(" 楼 · #")&&batchesHeader.includes("#0—#39")&&!batchesHeader.includes(" 楼 · #")&&ui.shadow.querySelector("[data-task-retention]").hidden;})()');
   await evaluate('uiTaskState.clearTask();ui.summary.refresh();');await pause(60);
 
   await size(320);
@@ -170,6 +170,57 @@ module.exports=async(cdp,evaluate,{click,fill,choose,check,pause,confirm,cancel}
   await check('跳过只排除选中楼层，保留原消息和其他待处理批次', `uiTaskState.getTask().batches.map(batch=>batch.phase).join()==='queued,skipped,pending'&&messages.every(message=>message.message.includes('旧标签原文')&&!message.is_hidden)&&JSON.stringify(chatVars.summary_assistant_archive['旧正文验证书'].excluded)===JSON.stringify([{start:4,end:7}])`);
   await click('[data-task-retry]');await pause(180);
   await check('跳过后继续未完成批次，只生成剩余的两段楼层', `books['旧正文验证书'].some(entry=>entry.name==='总结0-3楼')&&books['旧正文验证书'].some(entry=>entry.name==='总结8-8楼')&&!books['旧正文验证书'].some(entry=>entry.name==='总结4-7楼')`);
+
+  // Multi-batch stop -> skip -> queued discard -> replan -> status exclusion restore -> unbind with pending task.
+  await size(320);
+  await evaluate(`(async()=>{
+    uiTaskState.clearTask();
+    messages=Array.from({length:82},(_,id)=>({message_id:id,role:'assistant',message:'<gametxt>取消流验证 '+String(id).padStart(2,'0')+'</gametxt>',is_hidden:false}));
+    books['取消验证书']=[];
+    chatVars={summary_assistant_worldbook:'取消验证书',summary_assistant_visibility_auto:false};
+    window.discardResolvers=[];
+    window.generateRaw=()=>new Promise((resolve,reject)=>discardResolvers.push({resolve,reject}));
+    await ui.summary.apply({...usabilityBefore.settings,enabled:false,triggerFloorCount:30,keepFloorCount:10,batchFloorCount:20,parallelBatches:false});
+    ui.render();
+  })()`);await pause(120);
+  await click('#sa-start-summary');await pause(120);
+  await click('.sa-tab-item[data-tab="status"]');
+  await click('[data-task-stop]');await pause(80);
+  await check('停止多批任务同步标记活动子批为已停止并显示取消本轮任务', `(()=>{const q=s=>ui.shadow.querySelector(s),title=q('[data-task-title]').textContent,header=q('[data-task-batches] > div').textContent;return q('[data-task-batch="0"]').textContent.includes('已停止')&&title.includes('第 1 批')&&title.includes('停止')&&title.includes('24 楼 · #0—#23')&&header.includes('72 楼 · #0—#71')&&!q('[data-task-discard]').hidden&&!q('[data-task-discard]').disabled&&!q('[data-notice-discard]');})()`);
+  await fill('[data-task-body]','未保存草稿内容');
+  await click('[data-task-discard]');
+  await check('取消确认弹窗提醒未保存修改并允许保留任务', `ui.shadow.querySelector('.dj-dialog-message').textContent.includes('尚未保存的修改')`);
+  await cancel();await pause(60);
+  await check('取消弹窗点保留后任务与编辑草稿完好', `!!uiTaskState.getTask()&&ui.shadow.querySelector('[data-task-body]').value==='未保存草稿内容'`);
+  await fill('[data-task-body]','');
+  await click('[data-task-skip]');await pause(100);
+  await check('跳过第 1 批切到未开始批次时跳过禁用，但标题区分单批范围且取消本轮任务可用', `(()=>{const q=s=>ui.shadow.querySelector(s),title=q('[data-task-title]').textContent;return q('[data-task-skip]').disabled&&!q('[data-task-discard]').disabled&&title.includes('第 2 批')&&title.includes('尚未开始')&&title.includes('24 楼 · #24—#47')&&!title.includes('72 楼');})()`);
+  await click('[data-task-discard]');await confirm();await pause(150);
+  await check('确认取消本轮任务后清空队列、保留已排除的第 1 批、不排除其余两批，并在状态页外层显示排除区间', `(()=>{const q=s=>ui.shadow.querySelector(s),bar=q('[data-excluded-ranges]');return !uiTaskState.getTask()&&q('[data-task-widget]').hidden&&JSON.stringify(chatVars.summary_assistant_archive['取消验证书'].excluded)===JSON.stringify([{start:0,end:23}])&&!!bar&&!q('[data-coverage-details]').open&&bar.textContent.includes('#0—#23')&&bar.scrollWidth<=bar.clientWidth+1;})()`);
+  await click('[data-action="restore-excluded"]');await cancel();await pause(60);
+  await check('恢复待总结弹窗取消后保持排除区间', `chatVars.summary_assistant_archive['取消验证书'].excluded.length===1`);
+  await click('[data-action="restore-excluded"]');await confirm();await pause(150);
+  await check('确认恢复待总结后清除排除区间并更新未总结计数', `!ui.shadow.querySelector('[data-excluded-ranges]')&&chatVars.summary_assistant_archive['取消验证书'].excluded.length===0&&ui.shadow.querySelector('.sa-metrics').textContent.includes('82')`);
+  await click('.sa-tab-item[data-tab="settings"]');await click('[data-sub-nav="core"]');
+  if(!await evaluate('ui.shadow.querySelector("[data-batch-settings]").open'))await click('[data-batch-settings] > summary');
+  await fill('#sa-batch-count','50');await pause(900);
+  await evaluate(`window.replanCalls=0;window.generateRaw=async()=>{replanCalls++;return '<summary_result>'+dialogSummaryBody+'</summary_result>';};`);
+  await click('#sa-start-summary');await pause(200);
+  await check('取消后修改每批目标可重新分批运行', `replanCalls===2&&books['取消验证书'].filter(entry=>/^总结/.test(entry.name)).length===2`);
+
+  // Pending task cleanup when user confirms unbinding a book.
+  await evaluate(`(async()=>{uiTaskState.clearTask();books['取消验证书']=[];window.discardResolvers=[];window.generateRaw=()=>new Promise((resolve,reject)=>discardResolvers.push({resolve,reject}));ui.render();})()`);await pause(100);
+  await click('#sa-start-summary');await pause(100);
+  await click('.sa-tab-item[data-tab="status"]');await click('[data-task-stop]');await pause(80);
+  await click('.sa-tab-item[data-tab="worldbook"]');
+  await click('#sa-unbind-worldbook');
+  await check('存在挂起任务时解绑弹窗提示一并取消任务', `ui.shadow.querySelector('.dj-dialog-message').textContent.includes('一并取消该任务')`);
+  await cancel();await pause(60);
+  await check('取消解绑保留世界书与挂起任务', `chatVars.summary_assistant_worldbook==='取消验证书'&&!!uiTaskState.getTask()`);
+  await click('#sa-unbind-worldbook');await confirm();await pause(150);
+  await check('确认解绑成功后一并清除挂起任务', `!chatVars.summary_assistant_worldbook&&!uiTaskState.getTask()`);
+
+  await size(1280);
   await evaluate(`(async()=>{uiTaskState.clearTask();messages=usabilityBefore.messages;chatVars=usabilityBefore.chatVars;books=usabilityBefore.books;globalBooks=usabilityBefore.globalBooks;window.generateRaw=usabilityBefore.generate;await ui.summary.apply(usabilityBefore.settings);ui.render();})()`);
 
   await size(320);await evaluate(`ui.state.activeTab='style';ui.state.editorUnlocked=true;ui.render();`);

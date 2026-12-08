@@ -1,7 +1,7 @@
 import { errorCatched } from './errorHandler.js';
 import { readStore, patchSummaryStore, readGlobalStore, patchGlobalStore } from '../platform/store.js';
 import { assertRecordWritable } from '../platform/lifecycle.js';
-import { readArchive, writeArchive, fingerprint, currentSources, sourceOf, recordValid, sourceFloors, sourcesMatch, excludeRange, parseRange, consecutiveSummaries } from './provenance.js';
+import { readArchive, writeArchive, fingerprint, currentSources, sourceOf, recordValid, sourceFloors, sourcesMatch, excludeRange, normalizeExcludedRanges, subtractExcludedRange, sameMegaParents, parseRange, consecutiveSummaries } from './provenance.js';
 import { helperApi } from '../platform/ambient.js';
 import { CONFIG } from './config.js';
 import { feedback } from './feedback.js';
@@ -170,10 +170,33 @@ const migrateWorldbookEntries = errorCatched(async (oldName, newName) => {
           ['depth', 'order'].every(key => source.position?.[key] === undefined || entry.position?.[key] === source.position[key]));
       });
       if (!copied) throw new Error('迁移后的记录校验失败，原书已保留');
-      const from = readArchive(oldName), to = readArchive(newName);
-      writeArchive({ ...to, records: { ...to.records, ...from.records }, excluded: [...to.excluded, ...from.excluded], megaExcluded: [...to.megaExcluded, ...from.megaExcluded] }, newName);
-      const mappings = await loadMegaSummaryMap(oldName);
-      if (Object.keys(mappings).length) await saveMegaSummaryMap({ ...await loadMegaSummaryMap(newName), ...mappings }, newName);
+    }
+    const copiedNames = new Set(summaryEntries.map(entry => entry.name));
+    const from = readArchive(oldName), to = readArchive(newName);
+    const copiedRecords = Object.fromEntries(Object.entries(from.records).filter(([name]) => copiedNames.has(name)));
+    const hasArchive = Object.keys(copiedRecords).length || from.excluded.length || from.megaExcluded.length;
+    if (hasArchive) {
+      const mergedRecords = { ...to.records, ...copiedRecords };
+      const lookupRecords = { ...mergedRecords, ...from.records };
+      const megaExcluded = [...to.megaExcluded];
+      for (const item of from.megaExcluded) {
+        const name = typeof item === 'string' ? item : item?.name;
+        const parents = typeof item === 'string' ? from.records[item]?.parents : item?.parents;
+        if (name && !megaExcluded.some(existing => sameMegaParents(existing, name, parents ?? [], { records: lookupRecords }))) {
+          megaExcluded.push(item);
+        }
+      }
+      writeArchive({
+        ...to,
+        records: mergedRecords,
+        excluded: normalizeExcludedRanges([...to.excluded, ...from.excluded]),
+        megaExcluded,
+      }, newName);
+    }
+    const mappings = await loadMegaSummaryMap(oldName);
+    const copiedMappings = Object.fromEntries(Object.entries(mappings).filter(([name]) => copiedNames.has(name)));
+    if (Object.keys(copiedMappings).length) await saveMegaSummaryMap({ ...await loadMegaSummaryMap(newName), ...copiedMappings }, newName);
+    if (summaryEntries.length > 0) {
       const remaining = oldEntries.filter(
         (e) => !e || (!parseSummaryEntryName(e.name) && !parseMegaSummaryEntryName(e.name)),
       );
@@ -195,8 +218,8 @@ const migrateWorldbookEntries = errorCatched(async (oldName, newName) => {
 
 // ---- 条目读写 ----
 
-const getWorldbookEntriesSafe = errorCatched(async () => {
-  const wbName = getActiveWorldbookName();
+const getWorldbookEntriesSafe = errorCatched(async (book = getActiveWorldbookName()) => {
+  const wbName = book;
   if (!wbName) return [];
   const names = await getWorldbookNames();
   if (!names.includes(wbName)) return [];
@@ -413,9 +436,10 @@ const upsertSummaryEntryByName = errorCatched(async (name, content, options = {}
 });
 
 const deleteSummaryEntry = errorCatched(async (entryName) => {
-  assertRecordWritable(); excludeRange(entryName);
+  assertRecordWritable();
   const wbName = getActiveWorldbookName();
   if (!wbName) return;
+  excludeRange(entryName, { book: wbName });
   await updateWorldbookWith(wbName, (wb) => {
     const arr = normalizeWorldbookEntries(wb);
     const filtered = arr.filter((e) => e && e.name !== entryName);
@@ -428,7 +452,6 @@ const deleteSummaryEntry = errorCatched(async (entryName) => {
 
 export const setSummaryEntryEnabled = errorCatched(async (entryName, enabled) => {
   assertRecordWritable();
-  if (!enabled) excludeRange(entryName);
   const wbName=getActiveWorldbookName();
   if(!wbName)throw new Error('当前聊天没有绑定总结世界书');
   const map=await getMegaSummaryMap();
@@ -441,6 +464,7 @@ export const setSummaryEntryEnabled = errorCatched(async (entryName, enabled) =>
     entry.enabled=enabled;entry.disable=!enabled;if('disabled' in entry)entry.disabled=!enabled;
     return Array.isArray(wb)?entries:{...wb,entries};
   });
+  if (!enabled) excludeRange(entryName, { book: wbName });
   await applySummarizedFloorsVisibility();
 });
 
@@ -537,9 +561,10 @@ const reorderAllMegaSummaryEntries = errorCatched(async () => {
 });
 
 const deleteMegaSummaryEntry = errorCatched(async (entryName) => {
-  assertRecordWritable(); excludeRange(entryName); excludeRange(entryName, { mega: true });
+  assertRecordWritable();
   const wbName = getActiveWorldbookName();
   if (!wbName) return;
+  excludeRange(entryName, { book: wbName }); excludeRange(entryName, { mega: true, book: wbName });
 
   // 删除条目
   await updateWorldbookWith(wbName, (wb) => {
@@ -688,8 +713,9 @@ export async function deleteBoundSummaryBook() {
   return { keptOtherEntries: remaining.length };
 }
 export async function getCoverage() {
-  const entries = await getWorldbookEntriesSafe(), megaMap = await getMegaSummaryMap(), archive = readArchive(), messages = allFloorMessages(), sources = messages.map(sourceOf);
-  return { entries, megaMap, archive, sources, floors: buildSummarizedFloorSet(entries, getLastMessageId(), megaMap, archive, sources, messages) };
+  const book = getActiveWorldbookName();
+  const entries = await getWorldbookEntriesSafe(book), megaMap = await loadMegaSummaryMap(book), archive = readArchive(book), messages = allFloorMessages(), sources = messages.map(sourceOf);
+  return { book, entries, megaMap, archive, sources, floors: buildSummarizedFloorSet(entries, getLastMessageId(), megaMap, archive, sources, messages) };
 }
 export async function auditArchiveSources({ taskId } = {}) {
   assertRecordWritable(taskId);
@@ -724,17 +750,19 @@ function reorderEntries(entries) {
   return entries;
 }
 // Visibility is separate; provenance stays uncommitted until read-back succeeds.
-export async function commitArchiveEntry(name, content, { taskId, sources, parents, summaryNames = [], preserveDisabled = false } = {}) {
+export async function commitArchiveEntry(name, content, { taskId, sources, parents, summaryNames = [], preserveDisabled = false, expectedBook = null } = {}) {
   assertRecordWritable(taskId);
   if (!content?.trim()) throw new Error('总结正文不能为空');
   const range = parseRange(name), mega = !!parseMegaSummaryEntryName(name);
   if (!range) throw new Error('总结条目名称无效');
   if (mega) consecutiveSummaries(summaryNames, { discussionIds: new Set(await getDiscussionMessageIds()) });
   await ensureWorldbookExists({ taskId });
-  const book = getActiveWorldbookName(), archive = readArchive(book), entries = await getWorldbookEntriesSafe();
+  const book = getActiveWorldbookName();
+  if (expectedBook && book !== expectedBook) throw new Error('本聊天的总结世界书已改变，请重新生成');
+  const archive = readArchive(book), entries = await getWorldbookEntriesSafe(book);
   const existing = entries.find(entry => entry.name === name);
   if (!mega && existing && preserveDisabled) {
-    const map = await getMegaSummaryMap();
+    const map = await loadMegaSummaryMap(book);
     if (entries.some(entry => !isEntryDisabled(entry) && isMegaSummaryEntry(entry.name) && map[entry.name]?.includes(name))) {
       throw new Error('该条目已被大总结包含，请先回档对应的大总结再修改');
     }
@@ -748,7 +776,7 @@ export async function commitArchiveEntry(name, content, { taskId, sources, paren
     const entry = { name, content: content.trim(), enabled: false, probability: 100, recursion: { prevent_incoming: true, prevent_outgoing: true, delay_until: null }, effect: { sticky: null, cooldown: null, delay: null } };
     applyEntryDepthAndOrder(entry, CONFIG.ENTRY_START_ORDER); await createWorldbookEntries(book, [entry]);
   }
-  if (mega) await setMegaSummaryMapping(name, summaryNames);
+  if (mega) await setMegaSummaryMapping(name, summaryNames, book);
   await updateWorldbookWith(book, wb => {
     const list = normalizeWorldbookEntries(wb), entry = list.find(item => item.name === name);
     if (!entry) throw new Error('待保存条目已不存在');
@@ -756,17 +784,11 @@ export async function commitArchiveEntry(name, content, { taskId, sources, paren
     if (mega && !keepDisabled) for (const item of list) if (summaryNames.includes(item.name)) setEnabled(item, false);
     return reorderEntries(list);
   });
-  const actual = await getWorldbookEntriesSafe();
+  const actual = await getWorldbookEntriesSafe(book);
   if (!actual.some(entry => entry.name === name && entry.content === content.trim() && isEntryDisabled(entry) === keepDisabled)) throw new Error('总结保存后校验失败');
   if (sources && !sourcesMatch(sources)) throw new Error('保存期间来源发生变化，请重新生成');
   metadata.committed = true;
-  archive.excluded = archive.excluded.flatMap(item => {
-    if (item.end < range.start || item.start > range.end) return [item];
-    const remainder = [];
-    if (item.start < range.start) remainder.push({ start: item.start, end: range.start - 1 });
-    if (item.end > range.end) remainder.push({ start: range.end + 1, end: item.end });
-    return remainder;
-  });
+  archive.excluded = subtractExcludedRange(archive.excluded, range.start, range.end);
   writeArchive(archive, book); return name;
 }
 
