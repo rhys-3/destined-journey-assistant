@@ -2,7 +2,7 @@ import { errorCatched } from '../errorHandler.js';
 import { escapeHtml, compressRanges } from '../utils.js';
 import { getSettings } from '../storage.js';
 import { getActiveWorldbookName, isChatWorldbookBound, getAllSummaryEntriesForDisplay, getLastSummarizedFloor, getCoverage, isEntryDisabled } from '../worldbook.js';
-import { normalizeExcludedRanges, parseRange } from '../provenance.js';
+import { normalizeExcludedRanges, parseRange, recordValid } from '../provenance.js';
 import { computeSummaryPreview } from '../summary.js';
 import { floorRange } from './planPreview.js';
 import { formatSummaryModeSummary } from './panel.js';
@@ -76,7 +76,7 @@ const renderMegaEntryList = (entries) => {
 const renderStatusInfo = errorCatched(async () => {
   const settings = getSettings();
   const lastId = getLastMessageId();
-  const { book: coverageBook, floors, archive, entries: coverageEntries } = await getCoverage();
+  const { book: coverageBook, floors, archive, entries: coverageEntries, sources: coverageSources } = await getCoverage();
   const entries = await getAllSummaryEntriesForDisplay();
   const activeBook = coverageBook || '';
   const excludedRanges = activeBook ? normalizeExcludedRanges(archive.excluded) : [];
@@ -85,6 +85,13 @@ const renderStatusInfo = errorCatched(async () => {
     .map(entry => parseRange(entry.name))
     .filter(Boolean);
   const hasDisabledOverlap = excludedRanges.some(range => disabledRanges.some(disabled => disabled.start <= range.end && disabled.end >= range.start));
+  const invalidEntries = activeBook && lastId >= 0
+    ? coverageEntries.filter(entry => {
+        const range = parseRange(entry.name);
+        const record = archive.records[entry.name];
+        return range && range.end <= lastId && record?.committed !== false && (Boolean(record?.invalid) || !recordValid(entry, archive, coverageSources, coverageEntries));
+      })
+    : [];
   const excludedHtml = excludedRanges.length ? `
     <div class="sa-excluded-bar" data-excluded-ranges>
       <div class="sa-excluded-head">
@@ -95,6 +102,14 @@ const renderStatusInfo = errorCatched(async () => {
         ${excludedRanges.map(range => `<div class="sa-excluded-item"><span class="sa-excluded-range">${escapeHtml(floorRange(range.start, range.end))}</span><button type="button" class="sa-btn sa-btn-sm" data-action="restore-excluded" data-start="${range.start}" data-end="${range.end}" data-book="${escapeHtml(activeBook)}">恢复待总结</button></div>`).join('')}
       </div>
       ${hasDisabledOverlap ? '<p class="sa-hint sa-excluded-note">对应区间存在已停用的总结条目：继续使用原总结请在下方重新启用；如需重新总结，请先删除该停用条目，再点此恢复待总结。</p>' : ''}
+    </div>` : '';
+  const invalidHtml = invalidEntries.length ? `
+    <div class="sa-excluded-bar" data-invalid-records>
+      <div class="sa-excluded-head">
+        <span>有 ${invalidEntries.length} 条总结记录与当前楼层来源不一致（改名、删改旧楼等会触发）</span>
+        <button type="button" class="sa-btn sa-btn-sm" data-action="rebaseline-invalid" data-count="${invalidEntries.length}" data-book="${escapeHtml(activeBook)}">按当前楼层重新校准</button>
+      </div>
+      <p class="sa-hint sa-excluded-note">如需重写请点对应条目的「重新生成」；若确认现有总结仍可沿用，可重新校准以解除「来源已变化」限制，不会改写总结正文或展开已隐藏楼层。</p>
     </div>` : '';
   const all = lastId < 0 ? [] : getChatMessages(`0-${lastId}`, {role:'all',hide_state:'all',include_swipes:false});
   // Same planner the trigger uses: never recount discussion or excluded floors here.
@@ -122,7 +137,7 @@ const renderStatusInfo = errorCatched(async () => {
       : '';
   return `
     <div class="sa-metrics"><div class="sa-metric"><strong>${floors.size}</strong><span>已覆盖楼层</span></div><div class="sa-metric"><strong>${unsummarized}</strong><span>未总结消息</span></div><div class="sa-metric"><strong>${entries.length}</strong><span>普通总结记录</span></div></div>
-    ${excludedHtml}
+    ${excludedHtml}${invalidHtml}
     <details class="sa-disclosure" data-coverage-details><summary><span>查看覆盖范围与触发条件</span><span class="sa-disclosure-arrow" aria-hidden="true">⌄</span></summary>
     <div class="sa-status-grid">
       <span class="sa-status-label">总楼层数</span>

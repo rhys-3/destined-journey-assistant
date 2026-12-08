@@ -3,7 +3,7 @@ import { parseSummaryEntryName, parseMegaSummaryEntryName } from './utils.js';
 
 // Old worldbooks can survive without their chat-local mega mapping. Recover only
 // an unambiguous, complete partition; never replace known source fingerprints.
-export function recoverLegacyMegaSources(entries, megaMap, archive, current) {
+export function recoverLegacyMegaSources(entries, megaMap, archive, current, { discussionIds = null } = {}) {
   let changed = false, mapChanged = false;
   for (const entry of entries.filter(item => parseMegaSummaryEntryName(item.name))) {
     const range = parseRange(entry.name), record = archive.records[entry.name];
@@ -20,7 +20,7 @@ export function recoverLegacyMegaSources(entries, megaMap, archive, current) {
       ? (record?.parents?.length ? record.parents.map(parent => parent.name) : overlaps.map(item => item.name))
       : megaMap[entry.name];
     let parts;
-    try { parts = consecutiveSummaries(names); } catch { continue; }
+    try { parts = consecutiveSummaries(names, { discussionIds }); } catch { continue; }
     if (parts[0].start !== range.start || parts.at(-1).end !== range.end) continue;
     const recordedParents = missingMap && record?.parents?.length;
     if (entries.filter(item => item.name === entry.name).length !== 1 ||

@@ -308,8 +308,7 @@ const buildSummarizedFloorSet = (entries, lastId, megaSummaryMap = {}, archive =
 
   for (const e of entries) {
     if (!e || isEntryDisabled(e)) continue;
-    if (sources && !recordValid(e, archive, sources, entries)) continue;
-    if (archive.records[e.name]?.invalid || archive.records[e.name]?.committed === false) continue;
+    if (sources ? !recordValid(e, archive, sources, entries) : (archive.records[e.name]?.invalid || archive.records[e.name]?.committed === false)) continue;
     if (archive.records[e.name]) { for (const id of sourceFloors(e, archive, megaSummaryMap, lastId)) set.add(id); continue; }
 
     const summaryParsed = parseSummaryEntryName(e.name);
@@ -455,15 +454,25 @@ export const setSummaryEntryEnabled = errorCatched(async (entryName, enabled) =>
   const wbName=getActiveWorldbookName();
   if(!wbName)throw new Error('当前聊天没有绑定总结世界书');
   const map=await getMegaSummaryMap();
+  let clearStaleInvalid = false;
   await updateWorldbookWith(wbName, wb=>{
     const entries=normalizeWorldbookEntries(wb);
     if(enabled && entries.some(entry=>!isEntryDisabled(entry)&&parseMegaSummaryEntryName(entry.name)&&map[entry.name]?.includes(entryName)))throw new Error('该条目已被大总结包含，请先回档对应的大总结');
     const entry=entries.find(e=>e.name===entryName);
     if(!entry)throw new Error('总结条目已不存在');
-    if(enabled&&!recordValid(entry,readArchive(),currentSources(),entries))throw new Error('来源已变化，请先重新生成该条目');
+    const archive=readArchive(wbName);
+    if(enabled&&!recordValid(entry,archive,currentSources(),entries))throw new Error('来源已变化，请先重新生成该条目');
+    clearStaleInvalid = Boolean(enabled && archive.records[entryName]?.invalid);
     entry.enabled=enabled;entry.disable=!enabled;if('disabled' in entry)entry.disabled=!enabled;
     return Array.isArray(wb)?entries:{...wb,entries};
   });
+  if (clearStaleInvalid) {
+    const latest = readArchive(wbName);
+    if (latest.records[entryName]?.invalid) {
+      latest.records[entryName].invalid = null;
+      writeArchive(latest, wbName);
+    }
+  }
   if (!enabled) excludeRange(entryName, { book: wbName });
   await applySummarizedFloorsVisibility();
 });
@@ -715,12 +724,14 @@ export async function deleteBoundSummaryBook() {
 export async function getCoverage() {
   const book = getActiveWorldbookName();
   const entries = await getWorldbookEntriesSafe(book), megaMap = await loadMegaSummaryMap(book), archive = readArchive(book), messages = allFloorMessages(), sources = messages.map(sourceOf);
-  return { book, entries, megaMap, archive, sources, floors: buildSummarizedFloorSet(entries, getLastMessageId(), megaMap, archive, sources, messages) };
+  return { book, entries, megaMap, archive, messages, sources, floors: buildSummarizedFloorSet(entries, getLastMessageId(), megaMap, archive, sources, messages) };
 }
 export async function auditArchiveSources({ taskId } = {}) {
   assertRecordWritable(taskId);
-  const { entries, megaMap, archive, sources } = await getCoverage();
-  const recovery = recoverLegacyMegaSources(entries, megaMap, archive, sources);
+  const { book, entries, megaMap, archive, messages, sources } = await getCoverage();
+  if (!book || getLastMessageId() < 0 || !sources.length) return [];
+  const discussionIds = new Set(messages.filter(isSummaryDiscussion).map(message => message.message_id));
+  const recovery = recoverLegacyMegaSources(entries, megaMap, archive, sources, { discussionIds });
   if (recovery.mapChanged) await saveMegaSummaryMap(megaMap);
   let changed = recovery.changed; const invalid = [];
   for (const entry of entries.filter(entry => parseRange(entry.name))) {
@@ -729,21 +740,127 @@ export async function auditArchiveSources({ taskId } = {}) {
       archive.records[entry.name] = { sources: sources.filter(source => ids.has(source.id)), legacy: true, committed: true }; changed = true;
     }
     const record = archive.records[entry.name];
-    if (record.committed === false && !isEntryDisabled(entry)) invalid.push(entry.name);
-    if (!recordValid(entry, archive, sources, entries) && record.committed !== false) {
+    if (record.committed === false) {
+      if (!isEntryDisabled(entry)) invalid.push(entry.name);
+      continue;
+    }
+    if (!recordValid(entry, archive, sources, entries)) {
       const reason = parseMegaSummaryEntryName(entry.name) && !record.sources?.length
         ? '缺少可恢复的来源记录，请检查原始普通总结是否完整'
         : '来源楼层、回复版本或原总结已变化';
       if (record.invalid !== reason) { record.invalid = reason; changed = true; }
       if (!isEntryDisabled(entry)) invalid.push(entry.name);
+    } else if (record.invalid) {
+      record.invalid = null;
+      changed = true;
     }
   }
-  if (changed) writeArchive(archive);
-  if (invalid.length) await updateWorldbookWith(getActiveWorldbookName(), wb => {
+  if (changed) writeArchive(archive, book);
+  if (invalid.length) await updateWorldbookWith(book, wb => {
     const list = normalizeWorldbookEntries(wb); for (const entry of list) if (invalid.includes(entry.name)) setEnabled(entry, false); return list;
   });
   return invalid;
 }
+export const rebaselineInvalidRecords = errorCatched(async (expectedBook = null) => {
+  assertRecordWritable();
+  const { book, entries, megaMap, archive, messages, sources } = await getCoverage();
+  if (!book) throw new Error('当前聊天没有绑定总结世界书');
+  if (expectedBook && book !== expectedBook) throw new Error('当前聊天的总结世界书已变化，请刷新后再试');
+  const lastId = getLastMessageId();
+  if (lastId < 0 || !sources.length) throw new Error('当前聊天还没有可用的楼层记录');
+  const targets = entries.filter(entry => {
+    const range = parseRange(entry.name);
+    const record = archive.records[entry.name];
+    return range && range.end <= lastId && record?.committed !== false && (Boolean(record?.invalid) || !recordValid(entry, archive, sources, entries));
+  });
+  if (!targets.length) return { calibrated: 0, remaining: 0 };
+
+  const discussionIds = new Set(messages.filter(isSummaryDiscussion).map(message => message.message_id));
+  const storySources = sources.filter(source => !discussionIds.has(source.id));
+  const nextArchive = structuredClone(archive);
+  const nextMegaMap = structuredClone(megaMap);
+  let archiveChanged = false;
+  let mapChanged = false;
+  let calibrated = 0;
+
+  // Phase 1: recalibrate ordinary summaries using story floors only (matching generation semantics).
+  for (const entry of targets.filter(item => parseSummaryEntryName(item.name))) {
+    const currentRecord = nextArchive.records[entry.name];
+    if (recordValid(entry, nextArchive, sources, entries)) {
+      if (currentRecord?.invalid) { currentRecord.invalid = null; archiveChanged = true; }
+      calibrated++;
+      continue;
+    }
+    const range = parseSummaryEntryName(entry.name);
+    const rebuilt = storySources.filter(source => source.id >= range.start && source.id <= range.end);
+    if (!rebuilt.length || !sourcesMatch(rebuilt, sources)) continue;
+    nextArchive.records[entry.name] = {
+      ...(currentRecord ?? {}),
+      sources: rebuilt,
+      parents: [],
+      committed: true,
+      invalid: null,
+    };
+    archiveChanged = true;
+    calibrated++;
+  }
+
+  // Phase 2: recalibrate mega summaries only when every mapped/recovered parent summary is present and valid.
+  for (const entry of targets.filter(item => parseMegaSummaryEntryName(item.name))) {
+    const currentRecord = nextArchive.records[entry.name];
+    if (recordValid(entry, nextArchive, sources, entries)) {
+      if (currentRecord?.invalid) { currentRecord.invalid = null; archiveChanged = true; }
+      calibrated++;
+      continue;
+    }
+    const range = parseMegaSummaryEntryName(entry.name);
+    const existingMap = Array.isArray(nextMegaMap[entry.name]) && nextMegaMap[entry.name].length ? nextMegaMap[entry.name] : null;
+    const overlaps = entries.filter(item => {
+      const part = parseSummaryEntryName(item.name);
+      return part && part.start <= range.end && part.end >= range.start;
+    });
+    const candidateNames = existingMap
+      ?? (currentRecord?.parents?.length ? currentRecord.parents.map(parent => parent.name) : overlaps.map(item => item.name));
+    let parts;
+    try { parts = consecutiveSummaries(candidateNames, { discussionIds }); } catch { continue; }
+    if (parts[0].start !== range.start || parts.at(-1).end !== range.end) continue;
+    const usedRecordedParents = !existingMap && Boolean(currentRecord?.parents?.length);
+    if (entries.filter(item => item.name === entry.name).length !== 1) continue;
+    if (!existingMap && !usedRecordedParents && (overlaps.length !== parts.length || overlaps.some(item => !candidateNames.includes(item.name)))) continue;
+
+    const parentMatches = parts.map(part => entries.filter(item => item.name === part.name));
+    if (parentMatches.some(items => items.length !== 1 || !items[0].content?.trim() || !recordValid(items[0], nextArchive, sources, entries))) continue;
+    const selectedParents = parentMatches.map(items => items[0]);
+    const rebuiltSources = [...new Map(selectedParents.flatMap(parent => {
+      const known = nextArchive.records[parent.name];
+      if (known?.sources?.length) return known.sources;
+      const part = parseRange(parent.name);
+      return storySources.filter(source => source.id >= part.start && source.id <= part.end);
+    }).map(source => [source.id, source])).values()];
+    if (!sourcesMatch(rebuiltSources, sources) || selectedParents.some(parent => {
+      const part = parseRange(parent.name);
+      return !rebuiltSources.some(source => source.id >= part.start && source.id <= part.end);
+    })) continue;
+
+    if (!existingMap) {
+      nextMegaMap[entry.name] = parts.map(part => part.name);
+      mapChanged = true;
+    }
+    nextArchive.records[entry.name] = {
+      ...(currentRecord ?? {}),
+      sources: rebuiltSources,
+      parents: selectedParents.map(parent => ({ name: parent.name, fingerprint: fingerprint(parent.content) })),
+      committed: true,
+      invalid: null,
+    };
+    archiveChanged = true;
+    calibrated++;
+  }
+
+  if (mapChanged) await saveMegaSummaryMap(nextMegaMap, book);
+  if (archiveChanged) writeArchive(nextArchive, book);
+  return { calibrated, remaining: targets.length - calibrated };
+});
 const setEnabled = (entry, value) => { entry.enabled = value; entry.disable = !value; if ('disabled' in entry) entry.disabled = !value; };
 function reorderEntries(entries) {
   for (const mega of [false, true]) entries.filter(entry => mega ? parseMegaSummaryEntryName(entry.name) : parseSummaryEntryName(entry.name)).sort((a, b) => parseRange(a.name).start - parseRange(b.name).start).forEach((entry, i) => applyEntryDepthAndOrder(entry, (mega ? 1 : CONFIG.ENTRY_START_ORDER) + i));

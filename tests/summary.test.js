@@ -34,7 +34,7 @@ import { reconcileChatBinding, getActiveWorldbookName } from '../src/summary/wor
 import { extractSummaryResult, IncompleteSummaryError } from '../src/summary/result.js';
 import { getTask, stopTask, detachTaskState, restoreTaskState, clearTaskLog, beginTask, updateTask, finishTask, selectTaskBatch, canDiscardPendingTask } from '../src/summary/taskState.js';
 import { retryTask, autoTriggerSummary, computeMegaPlan, executeMegaSummary } from '../src/summary/summary.js';
-import { getCoverage, getAllSummaryContents, auditArchiveSources, bindWorldbookToChat, unbindWorldbookFromChat, deleteSummaryEntry, setSummaryEntryEnabled } from '../src/summary/worldbook.js';
+import { getCoverage, getAllSummaryContents, auditArchiveSources, bindWorldbookToChat, unbindWorldbookFromChat, deleteSummaryEntry, setSummaryEntryEnabled, rebaselineInvalidRecords } from '../src/summary/worldbook.js';
 import { ARCHIVE_VAR_KEY, fingerprint, readArchive, currentSources, sourceOf, normalizeExcludedRanges, restoreExcludedRange, clearExcludedRanges } from '../src/summary/provenance.js';
 import { expandMacros, compilePrompt, snapshotContext } from '../src/summary/macros.js';
 import { buildRegeneratePromptParams, buildSummaryPromptParams } from '../src/summary/prompt.js';
@@ -2180,4 +2180,158 @@ test('exclusion restoration normalizes ranges, handles disabled failure ordering
   chat[ARCHIVE_VAR_KEY].emptyOld = { records: {}, excluded: [{ start: 0, end: 3 }, { start: 2, end: 5 }], megaExcluded: [] };
   await migrateWorldbookEntries('emptyOld', 'emptyNew');
   assert.deepEqual(readArchive('emptyNew').excluded, [{ start: 0, end: 5 }]);
+});
+
+test('audit skips empty or unloaded chats without invalidating or disabling existing summaries', async () => {
+  await saveSettings(FLOW_SETTINGS);
+  seedFloors(12);
+  await upsertSummaryEntryByName('总结0-5楼', '普通一');
+  await upsertSummaryEntryByName('总结6-11楼', '普通二');
+  await upsertMegaSummaryEntry('大总结0-11楼', '阶段合并', ['总结0-5楼', '总结6-11楼']);
+  const archiveBefore = structuredClone(readArchive());
+  const bookBefore = structuredClone(books.book);
+
+  // Simulate transient empty/unloaded chat during reload or preset switch.
+  messages = [];
+  assert.deepEqual(await auditArchiveSources(), []);
+  assert.deepEqual(readArchive(), archiveBefore);
+  assert.deepEqual(books.book, bookBefore);
+});
+
+test('audit and manual re-enable clear stale invalid markers once sources match again', async () => {
+  await saveSettings(FLOW_SETTINGS);
+  seedFloors(12);
+  await upsertSummaryEntryByName('总结0-5楼', '普通一');
+  await upsertSummaryEntryByName('总结6-11楼', '普通二');
+
+  // Edit floor 2 so 总结0-5楼 becomes invalid and disabled, then revert the edit.
+  const originalText = messages[2].message;
+  messages[2].message = '<gametxt>临时修改</gametxt>';
+  assert.deepEqual(await auditArchiveSources(), ['总结0-5楼']);
+  assert.equal(books.book.find(e => e.name === '总结0-5楼').enabled, false);
+  assert.ok(readArchive().records['总结0-5楼'].invalid);
+
+  messages[2].message = originalText;
+  assert.deepEqual(await auditArchiveSources(), []);
+  assert.equal(readArchive().records['总结0-5楼'].invalid, null);
+  await setSummaryEntryEnabled('总结0-5楼', true);
+  assert.equal(books.book.find(e => e.name === '总结0-5楼').enabled, true);
+
+  // Even before a background audit runs, re-enabling an entry with a stale invalid flag clears it when sources match.
+  await setSummaryEntryEnabled('总结6-11楼', false);
+  chat[ARCHIVE_VAR_KEY].book.records['总结6-11楼'].invalid = '过期失效标记';
+  await setSummaryEntryEnabled('总结6-11楼', true);
+  assert.equal(books.book.find(e => e.name === '总结6-11楼').enabled, true);
+  assert.equal(readArchive().records['总结6-11楼'].invalid, null);
+});
+
+test('legacy mega source recovery bridges discussion floors between consecutive ordinary summaries', async () => {
+  await saveSettings(FLOW_SETTINGS);
+  messages = Array.from({ length: 10 }, (_, id) => (
+    id === 5
+      ? { message_id: 5, role: 'assistant', name: '角色', swipe_id: 0, message: '<discussion_record>场外讨论</discussion_record>', is_hidden: false, extra: { destined_discussion: { version: 1, mode: 'discussion' } } }
+      : { message_id: id, role: id % 2 ? 'assistant' : 'user', name: id % 2 ? '角色' : '用户', swipe_id: 0, message: id % 2 ? `<gametxt>剧情 ${id}</gametxt>` : `行动 ${id}`, is_hidden: false }
+  ));
+  books.book = [
+    { name: '总结0-4楼', content: '前半段', enabled: false },
+    { name: '总结6-9楼', content: '后半段', enabled: false },
+    { name: '大总结0-9楼', content: '合并档案', enabled: false },
+  ];
+  chat[ARCHIVE_VAR_KEY] = { book: { records: { '大总结0-9楼': { legacy: true, sources: [], invalid: '旧审计误判', committed: true } }, excluded: [], megaExcluded: [] } };
+
+  assert.deepEqual(await auditArchiveSources(), []);
+  assert.deepEqual(chat[CONFIG.MEGA_SUMMARY_VAR_KEY]?.byBook.book, { '大总结0-9楼': ['总结0-4楼', '总结6-9楼'] });
+  assert.equal(readArchive().records['大总结0-9楼'].invalid, null);
+  await activateMegaSummaryEntry('大总结0-9楼');
+  assert.equal(books.book.find(e => e.name === '大总结0-9楼').enabled, true);
+});
+
+test('rebaselineInvalidRecords recalibrates drifted records safely without mutating exclusions, valid records, or entry toggles', async () => {
+  await saveSettings({ ...FLOW_SETTINGS, autoHideSummarizedFloors: false });
+  seedFloors(18);
+  await upsertSummaryEntryByName('总结0-5楼', '普通一');
+  await upsertSummaryEntryByName('总结6-11楼', '普通二');
+  await upsertMegaSummaryEntry('大总结0-11楼', '阶段合并', ['总结0-5楼', '总结6-11楼']);
+  await upsertSummaryEntryByName('总结12-17楼', '普通三');
+  chat[ARCHIVE_VAR_KEY].book.excluded = [{ start: 100, end: 105 }];
+  chat[ARCHIVE_VAR_KEY].book.megaExcluded = [{ name: '大总结99-105楼', parents: [] }];
+  for (const m of messages) m.is_hidden = true;
+
+  // Rename every user speaker -> invalidates all records while preserving mega mapping.
+  for (const m of messages) if (m.role === 'user') m.name = '新马甲';
+  const disabled = await auditArchiveSources();
+  assert(disabled.includes('大总结0-11楼') && disabled.includes('总结12-17楼'));
+  assert(books.book.every(e => !e.enabled));
+
+  // Add an out-of-range summary (should be ignored) and a broken mega without valid partition (should remain invalid).
+  books.book.push(
+    { name: '总结50-60楼', content: '超出当前聊天', enabled: false },
+    { name: '大总结12-17楼', content: '缺映射断档', enabled: false },
+  );
+  await auditArchiveSources();
+  await assert.rejects(() => rebaselineInvalidRecords('wrong-book'), /世界书已变化/);
+
+  const result = await rebaselineInvalidRecords('book');
+  assert.deepEqual(result, { calibrated: 4, remaining: 1 });
+  const archive = readArchive('book');
+  assert.deepEqual(archive.excluded, [{ start: 100, end: 105 }]);
+  assert.deepEqual(archive.megaExcluded, [{ name: '大总结99-105楼', parents: [] }]);
+  for (const name of ['总结0-5楼', '总结6-11楼', '大总结0-11楼', '总结12-17楼']) {
+    assert.equal(archive.records[name].invalid ?? null, null);
+  }
+  assert.ok(archive.records['大总结12-17楼'].invalid);
+  assert.ok(archive.records['总结50-60楼'].invalid);
+  // Recalibration must not auto-enable entries or unhide messages.
+  assert(books.book.every(e => !e.enabled));
+  assert(messages.every(m => m.is_hidden));
+
+  // Re-enabling calibrated mega and trailing normal summary succeeds cleanly.
+  await activateMegaSummaryEntry('大总结0-11楼');
+  await setSummaryEntryEnabled('总结12-17楼', true);
+  assert.equal(books.book.find(e => e.name === '大总结0-11楼').enabled, true);
+  assert.equal(books.book.find(e => e.name === '总结12-17楼').enabled, true);
+  assert.equal(books.book.find(e => e.name === '总结0-5楼').enabled, false);
+});
+
+test('rebaselineInvalidRecords refuses mega with deleted parent, excludes discussion floors, and validates live sources on enable', async () => {
+  await saveSettings({ ...FLOW_SETTINGS, autoHideSummarizedFloors: false });
+  messages = Array.from({ length: 12 }, (_, id) => (
+    id === 3
+      ? { message_id: 3, role: 'assistant', name: '角色', swipe_id: 0, message: '<discussion_record>场外讨论</discussion_record>', is_hidden: false, extra: { destined_discussion: { version: 1, mode: 'discussion' } } }
+      : { message_id: id, role: id % 2 ? 'assistant' : 'user', name: id % 2 ? '角色' : '旧马甲', swipe_id: 0, message: id % 2 ? `<gametxt>剧情 ${id}</gametxt>` : `动作 ${id}`, is_hidden: false }
+  ));
+  await upsertSummaryEntryByName('总结0-5楼', '普通一');
+  await upsertSummaryEntryByName('总结6-11楼', '普通二');
+  await upsertMegaSummaryEntry('大总结0-11楼', '合并档案', ['总结0-5楼', '总结6-11楼']);
+
+  // Rename user speaker so all entries drift, then recalibrate: discussion floor #3 must stay excluded from sources.
+  for (const m of messages) if (m.role === 'user') m.name = '新马甲';
+  await auditArchiveSources();
+  const calibratedWithDiscussion = await rebaselineInvalidRecords('book');
+  assert.deepEqual(calibratedWithDiscussion, { calibrated: 3, remaining: 0 });
+  assert(!readArchive('book').records['总结0-5楼'].sources.some(source => source.id === 3));
+  assert(!readArchive('book').records['大总结0-11楼'].sources.some(source => source.id === 3));
+  // Editing the excluded discussion floor afterward must NOT invalidate the recalibrated summaries.
+  messages[3].message = '<discussion_record>编辑后的场外讨论</discussion_record>';
+  assert.deepEqual(await auditArchiveSources(), []);
+
+  // Delete one parent ordinary summary while keeping mega_summary_map -> mega must NOT be recalibrated or re-enabled.
+  books.book = books.book.filter(entry => entry.name !== '总结6-11楼');
+  await auditArchiveSources();
+  const archiveBeforeMissingParent = structuredClone(readArchive('book'));
+  const missingParentResult = await rebaselineInvalidRecords('book');
+  assert.deepEqual(missingParentResult, { calibrated: 0, remaining: 1 });
+  assert.deepEqual(readArchive('book'), archiveBeforeMissingParent);
+  await assert.rejects(() => activateMegaSummaryEntry('大总结0-11楼'), /来源已变化/);
+
+  // setSummaryEntryEnabled must validate live sources inside the updateWorldbookWith callback (race protection).
+  await setSummaryEntryEnabled('总结0-5楼', false);
+  const origUpdate = globalThis.updateWorldbookWith;
+  globalThis.updateWorldbookWith = async (name, fn) => {
+    messages[1].message = '<gametxt>回调前被修改的剧情</gametxt>';
+    return origUpdate(name, fn);
+  };
+  await assert.rejects(() => setSummaryEntryEnabled('总结0-5楼', true), /来源已变化/);
+  globalThis.updateWorldbookWith = origUpdate;
+  assert.equal(books.book.find(entry => entry.name === '总结0-5楼').enabled, false);
 });

@@ -37,7 +37,7 @@ export function recordValid(entry, archive, current, entries = []) {
   if (!entry) return false;
   const record = archive.records[entry.name];
   if (!record) return true; // Legacy coverage is baselined once by auditArchiveSources.
-  if (record.committed === false || record.invalid || !sourcesMatch(record.sources, current)) return false;
+  if (record.committed === false || !sourcesMatch(record.sources, current)) return false;
   return (record.parents ?? []).every(parent => entries.some(item => item.name === parent.name && fingerprint(item.content ?? '') === parent.fingerprint));
 }
 export function sourceFloors(entry, archive, megaMap, lastId) {

@@ -220,6 +220,35 @@ module.exports=async(cdp,evaluate,{click,fill,choose,check,pause,confirm,cancel}
   await click('#sa-unbind-worldbook');await confirm();await pause(150);
   await check('确认解绑成功后一并清除挂起任务', `!chatVars.summary_assistant_worldbook&&!uiTaskState.getTask()`);
 
+  // Invalid-source recalibration bar appears only on source drift, preserves hidden floors, and unlocks enabling.
+  await size(320);
+  await evaluate(`(async()=>{
+    uiTaskState.clearTask();
+    messages=Array.from({length:8},(_,id)=>({message_id:id,role:id%2?'assistant':'user',name:id%2?'角色':'原马甲',message:id%2?'<gametxt>校准剧情 '+id+'</gametxt>':'玩家动作 '+id,is_hidden:true}));
+    books['校准验证书']=[];
+    chatVars={summary_assistant_worldbook:'校准验证书',summary_assistant_visibility_auto:false};
+    window.generateRaw=async()=>'<summary_result>'+dialogSummaryBody+'</summary_result>';
+    await ui.summary.apply({...usabilityBefore.settings,enabled:false});
+    ui.render();
+  })()`);await pause(120);
+  await click('.sa-tab-item[data-tab="status"]');
+  await click('#sa-start-custom-summary');await fill('[data-form-field="start"]','0');await fill('[data-form-field="end"]','3');await confirm();await pause(160);
+  await click('#sa-start-custom-summary');await fill('[data-form-field="start"]','4');await fill('[data-form-field="end"]','7');await confirm();await pause(160);
+  await click('#sa-start-mega-summary');await pause(120);
+  await click('.sa-select-all');await click('#sa-confirm-mega-summary');await confirm();await pause(180);
+  await check('正常状态下不显示来源校准提示条', `!ui.shadow.querySelector('[data-invalid-records]')&&books['校准验证书'].find(e=>e.name==='大总结0-7楼')?.enabled===true`);
+  await evaluate(`(()=>{for(const m of messages)if(m.role==='user')m.name='改名后马甲';for(const fn of handlers.get('MESSAGE_EDITED')||[])fn(0);})()`);
+  await pause(280);
+  await check('来源漂移后外层显示重新校准提示条且无横向溢出', `(()=>{const bar=ui.shadow.querySelector('[data-invalid-records]');return !!bar&&bar.scrollWidth<=bar.clientWidth+1&&books['校准验证书'].find(e=>e.name==='大总结0-7楼')?.enabled===false;})()`);
+  await click('[data-action="rebaseline-invalid"]');
+  await check('点击重新校准先弹确认说明，不改正文也不展开隐藏楼层', `ui.shadow.querySelector('.dj-dialog-message').textContent.includes('不会改写总结正文')`);
+  await cancel();await pause(60);
+  await check('取消校准后保持失效提示', `!!ui.shadow.querySelector('[data-invalid-records]')`);
+  await click('[data-action="rebaseline-invalid"]');await confirm();await pause(180);
+  await check('确认校准后解除失效标记且不擅自启用条目或展开隐藏楼层', `!ui.shadow.querySelector('[data-invalid-records]')&&books['校准验证书'].every(e=>!e.enabled)&&messages.every(m=>m.is_hidden)`);
+  await click('[data-action="activate-mega"]');await confirm();await pause(150);
+  await check('校准后可正常启用大总结条目', `books['校准验证书'].find(e=>e.name==='大总结0-7楼')?.enabled===true`);
+
   await size(1280);
   await evaluate(`(async()=>{uiTaskState.clearTask();messages=usabilityBefore.messages;chatVars=usabilityBefore.chatVars;books=usabilityBefore.books;globalBooks=usabilityBefore.globalBooks;window.generateRaw=usabilityBefore.generate;await ui.summary.apply(usabilityBefore.settings);ui.render();})()`);
 

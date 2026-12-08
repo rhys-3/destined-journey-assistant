@@ -20,7 +20,7 @@ import { BLOCK_TYPES, generateBlockId, DEFAULT_PROMPT_BLOCKS, DEFAULT_MEGA_SUMMA
 import { clampInt, escapeHtml, parseSummaryEntryName, makeMegaSummaryEntryName } from '../utils.js';
 import { getKeyForUrl, getSettings, updateSettings, resetSettings, getMegaSummaryMap, deleteMegaSummaryMapping } from '../storage.js';
 import { fetchModelList } from '../api.js';
-import { generateDefaultWorldbookName, getActiveWorldbookName, isChatWorldbookBound, bindWorldbookToChat, unbindWorldbookFromChat, migrateWorldbookEntries, getWorldbookEntriesSafe, applySummarizedFloorsVisibility, upsertSummaryEntryByName, deleteSummaryEntry, getAllSummaryEntriesForDisplay, restoreMegaSummaryToSummaries, deactivateMegaSummaryEntry, activateMegaSummaryEntry, getAllMegaSummaryEntriesForDisplay } from '../worldbook.js';
+import { generateDefaultWorldbookName, getActiveWorldbookName, isChatWorldbookBound, bindWorldbookToChat, unbindWorldbookFromChat, migrateWorldbookEntries, getWorldbookEntriesSafe, applySummarizedFloorsVisibility, upsertSummaryEntryByName, deleteSummaryEntry, getAllSummaryEntriesForDisplay, restoreMegaSummaryToSummaries, deactivateMegaSummaryEntry, activateMegaSummaryEntry, getAllMegaSummaryEntriesForDisplay, rebaselineInvalidRecords } from '../worldbook.js';
 import { startSummaryProcess, startCustomRangeSummaryProcess, regenerateAndReplaceEntry, executeMegaSummary, regenerateAndReplaceMegaEntry, discardPendingTask } from '../summary.js';
 import { getTask, canDiscardPendingTask, resolveTaskOriginBook } from '../taskState.js';
 import { restoreExcludedRange, clearExcludedRanges } from '../provenance.js';
@@ -1001,14 +1001,41 @@ const bindPanelEvents = (overlay, initialSettings, reconcileBinding) => {
       await refreshStatus(overlay);
     }));
 
-  // ---- 已排除楼层恢复 ----
+  // ---- 已排除楼层恢复与失效来源校准 ----
   overlay.querySelector('#sa-status-info')?.addEventListener('click', event => {
-    const button = event.target.closest('[data-action="restore-excluded"],[data-action="restore-all-excluded"]');
+    const button = event.target.closest('[data-action="restore-excluded"],[data-action="restore-all-excluded"],[data-action="rebaseline-invalid"]');
     if (!button) return;
     actionListener(async () => {
       const token = captureContext();
       const action = button.dataset.action;
       const book = button.dataset.book || getActiveWorldbookName();
+      if (action === 'rebaseline-invalid') {
+        const count = Number(button.dataset.count) || 0;
+        const confirmed = await SillyTavern.callGenericPopup(
+          `确定按当前聊天楼层重新校准${count ? `这 ${count} 条` : ''}失效的总结记录吗？\n\n` +
+            '此操作只会重新登记来源基线并解除「来源已变化」限制，不会改写总结正文、不会自动启用条目，也不会展开当前已隐藏的楼层。校准后请按需启用大总结与未合并的普通总结。',
+          SillyTavern.POPUP_TYPE.CONFIRM,
+          undefined,
+          { okButton: '重新校准', cancelButton: '取消' },
+        );
+        if (confirmed !== SillyTavern.POPUP_RESULT.AFFIRMATIVE) return;
+        checkContext(token);
+        const result = await rebaselineInvalidRecords(book);
+        await refreshEntryList(overlay);
+        await refreshMegaEntryList(overlay);
+        await refreshStatus(overlay);
+        await refreshBatchPreview(overlay);
+        if (result.remaining > 0) {
+          feedback.warning(result.calibrated > 0
+            ? `已校准 ${result.calibrated} 条记录，另有 ${result.remaining} 条因缺少完整来源或映射仍需检查`
+            : `未能校准：有 ${result.remaining} 条记录缺少完整来源或原始普通总结映射`);
+        } else if (result.calibrated > 0) {
+          feedback.success(`已按当前楼层重新校准 ${result.calibrated} 条总结记录，可按需重新启用`);
+        } else {
+          feedback.info('当前没有需要校准的失效记录');
+        }
+        return;
+      }
       const start = Number(button.dataset.start), end = Number(button.dataset.end);
       const rangeLabel = action === 'restore-all-excluded' ? '全部已排除楼层' : `#${start}—#${end}`;
       const confirmed = await SillyTavern.callGenericPopup(
