@@ -5,24 +5,24 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVariables.toString();
 
-(async () => {
+async function runFlavor(flavor) {
   fs.mkdirSync('.ui-review', { recursive: true });
-  const { FLAVORS } = await import('../../src/flavor.js');
-  const flavor = FLAVORS.general;
   const noVariableId = '0257f4b5-bfa7-4729-8d79-96e9abf760bc';
   const raw = JSON.parse(fs.readFileSync('tests/fixtures/preset.json', 'utf8'));
-  raw.prompts.push({
-    identifier: noVariableId,
-    name: '🧩 无变量',
-    content: '{{setvar::变量模式::none}}{{trim}}',
-    enabled: false,
-    role: 'system',
-    injection_position: 0,
-    injection_depth: 4,
-    injection_order: 100,
-    extra: { destined_ui: { version: 3, control: 'toggle', order: 10, block: 'variable', group: 'variable-mode', section: 'system', label: '无变量', description: '不通过预设更新世界状态变量' } },
-  });
-  raw.prompt_order[0].order.push({ identifier: noVariableId, enabled: false });
+  if (flavor.id === 'general') {
+    raw.prompts.push({
+      identifier: noVariableId,
+      name: '🧩 无变量',
+      content: '{{setvar::变量模式::none}}{{trim}}',
+      enabled: false,
+      role: 'system',
+      injection_position: 0,
+      injection_depth: 4,
+      injection_order: 100,
+      extra: { destined_ui: { version: 3, control: 'toggle', order: 10, block: 'variable', group: 'variable-mode', section: 'system', label: '无变量', description: '不通过预设更新世界状态变量' } },
+    });
+    raw.prompt_order[0].order.push({ identifier: noVariableId, enabled: false });
+  }
 
   const convert = (p, enabled) => ({ ...p, id: p.identifier, enabled, role: p.role ?? 'system', position: p.injection_position === 1 ? { type: 'in_chat', depth: p.injection_depth, order: p.injection_order } : { type: 'relative' } });
   const prompts = raw.prompt_order[0].order.map(o => { const p = raw.prompts.find(item => item.identifier === o.identifier); return p ? convert(p, o.enabled) : null; }).filter(Boolean);
@@ -68,11 +68,11 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
     window.errors = [];
     window.addEventListener('error', e => errors.push(e.message));
     window.addEventListener('unhandledrejection', e => errors.push(String(e.reason)));
-    window.getScriptId = () => 'b1e5935a-437c-4242-9024-346d13f3f282';
+    window.getScriptId = () => ${JSON.stringify(flavor.id === 'general' ? 'b1e5935a-437c-4242-9024-346d13f3f282' : 'a980269e-8d77-4f5e-bad7-b2fe0a2cd470')};
     window.getVariables = () => vars;
     window.replaceVariables = v => { vars = structuredClone(v); };
     window.getPreset = n => structuredClone(n === 'in_use' ? data : stored);
-    window.getLoadedPresetName = () => '命定·织梦 Reverie';
+    window.getLoadedPresetName = () => ${JSON.stringify(flavor.presetLabel)};
     window.replacePreset = async (n, v) => { if (n === 'in_use') data = structuredClone(v); else stored = structuredClone(v); };
     window.handlers = new Map();
     window.tavern_events = Object.fromEntries(['MESSAGE_RECEIVED','MESSAGE_EDITED','MESSAGE_DELETED','MESSAGE_SWIPED','PRESET_CHANGED','OAI_PRESET_CHANGED_AFTER','SETTINGS_UPDATED','CHAT_COMPLETION_PROMPT_READY','GENERATE_AFTER_DATA','CHAT_COMPLETION_SETTINGS_READY','GENERATION_AFTER_COMMANDS','GENERATION_ENDED','GENERATION_STOPPED','CONNECTION_PROFILE_LOADED','CONNECTION_PROFILE_CREATED','CONNECTION_PROFILE_DELETED','CONNECTION_PROFILE_UPDATED','CHAT_CHANGED','CHARACTER_PAGE_LOADED','CHARACTER_EDITED','WORLDINFO_SETTINGS_UPDATED','WORLDINFO_UPDATED'].map(s => [s, s]));
@@ -88,9 +88,10 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
     window.toastr = { error: m => errors.push(String(m)), warning: () => {}, success: () => {}, info: () => {} };
   `;
 
+  const htmlPath = `.ui-review/preview-input-escape-${flavor.id}.html`;
   fs.writeFileSync(
-    '.ui-review/preview-input-escape.html',
-    '<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>输入转义验证</title><body style="margin:0;background:#0c1210"><script>'
+    htmlPath,
+    '<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>输入防护验证</title><body style="margin:0;background:#0c1210"><script>'
       + mock.replaceAll('</script', '<\\/script')
       + '</script><script>'
       + injected.replaceAll('</script', '<\\/script')
@@ -105,7 +106,7 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
       ...(process.env.CI && process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
       '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       '--remote-debugging-port=0', '--remote-allow-origins=*',
-      '--user-data-dir=' + path.resolve('.ui-review/chrome-input-escape-profile'),
+      '--user-data-dir=' + path.resolve(`.ui-review/chrome-input-escape-${flavor.id}-profile`),
       'about:blank',
     ],
     { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] },
@@ -136,7 +137,7 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
     };
 
     await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 960, screenWidth: 1280, screenHeight: 960, deviceScaleFactor: 1, mobile: false });
-    await cdp('Page.navigate', { url: 'file:///' + path.resolve('.ui-review/preview-input-escape.html').replaceAll('\\', '/') });
+    await cdp('Page.navigate', { url: 'file:///' + path.resolve(htmlPath).replaceAll('\\', '/') });
     for (let i = 0; i < 50; i += 1) {
       if (await evaluate('window.testReady && !!window.ui?.shadow?.querySelector(".panel")')) break;
       await new Promise(r => setTimeout(r, 100));
@@ -158,24 +159,30 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
       if (q('[data-gemini-guidelines-controls]')) throw Error('Guidelines card should be removed');
       if (q('[data-action="input-escape-enabled"]').checked !== false) throw Error('Must default off');
 
-      // Verify all 6 section checkboxes default checked.
+      // Verify all 6 section checkboxes default checked and general flavor defaults to fake-tool mode.
       const sec = key => q('[data-action="input-escape-section"][data-section="' + key + '"]');
       for (const key of ['history', 'world', 'writing', 'memory', 'reference', 'runtime']) {
         if (!sec(key)?.checked) throw Error('Default section must be checked: ' + key);
       }
+      const modeButtons = [...card.querySelectorAll('[data-action="input-escape-mode"]')].map(b => b.dataset.value);
+      if (modeButtons.join(',') !== 'fake-tool,light,heavy,image') throw Error('Unexpected general mode buttons: ' + modeButtons.join(','));
+      if (!q('[data-action="input-escape-mode"][data-value="fake-tool"]')?.classList.contains('selected')) throw Error('General flavor must default to fake-tool mode');
+      if (q('[data-fake-tool-tip]')) throw Error('No fake-tool warning tips should show under default low-reasoning + non-prefill');
 
-      // Enable & test light mode with selective sections (uncheck world/reference/runtime, verify unchecked sections stay plaintext and tail reminder is added)
+      // Check soft tips when low-reasoning is turned off, then restore low-reasoning.
+      reasoningToggle.click();
+      await ui.settle();
+      if (!q('[data-fake-tool-tip="low-reasoning"]')) throw Error('Expected low-reasoning soft tip when disabled in fake-tool mode');
+      q('[data-action="gemini-low-reasoning"]').click();
+      await ui.settle();
+      if (q('[data-fake-tool-tip="low-reasoning"]')) throw Error('Low-reasoning soft tip must hide when re-enabled');
+
+      // Enable & test fake-tool mode first (general default).
       const maxThree = q('[data-action="input-escape-max-three"]');
-      if (!maxThree || maxThree.checked !== false || maxThree.disabled !== true) throw Error('maxThree must default off and disabled in light mode');
+      if (!maxThree || maxThree.checked !== false || maxThree.disabled !== true) throw Error('maxThree must default off and disabled in fake-tool mode');
       q('[data-action="input-escape-enabled"]').click();
       await ui.settle();
-      sec('world').click();
-      await ui.settle();
-      sec('reference').click();
-      await ui.settle();
-      sec('runtime').click();
-      await ui.settle();
-      if (vars.input_escape?.sections?.world !== false || vars.input_escape?.sections?.reference !== false || vars.input_escape?.sections?.runtime !== false) throw Error('Section toggle did not persist');
+      if (q('[data-input-escape-summary]')?.textContent !== '已开启 · 伪造调用 · 6/6 板块') throw Error('Fake-tool summary mismatch: ' + q('[data-input-escape-summary]')?.textContent);
 
       const sampleBody = [
         '<VOID_output_contract id="RECORDER_OUTPUT">协议</VOID_output_contract>',
@@ -192,9 +199,31 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
 
       await window.fetch('/api/backends/chat-completions/generate', {
         method: 'POST',
+        body: JSON.stringify({ custom_prompt_post_processing: 'strict', messages: [{ role: 'system', content: 'Gemini head' }, { role: 'user', content: sampleBody }, { role: 'system', content: 'Gemini tail' }] }),
+      });
+      const fakeToolSent = window.sentPayloads[0];
+      if (fakeToolSent?.tool_choice !== 'none' || fakeToolSent?.tools?.[0]?.function?.name !== 'load_void_archive') throw Error('Fake-tool request missing tool schema or tool_choice=none');
+      if (fakeToolSent?.custom_prompt_post_processing !== '') throw Error('Fake-tool must clear non-tool custom_prompt_post_processing, got: ' + fakeToolSent?.custom_prompt_post_processing);
+      if (fakeToolSent?.messages?.map(m => m.role).join(',') !== 'system,user,assistant,tool,user') throw Error('Unexpected fake-tool message sequence: ' + fakeToolSent?.messages?.map(m => m.role).join(','));
+      if (!String(fakeToolSent?.messages?.[3]?.content ?? '').includes('雾都钟楼与酒馆角色档案') || String(fakeToolSent?.messages?.[1]?.content ?? '').includes('雾都钟楼')) throw Error('Fake-tool payload routing mismatch');
+      if (!String(fakeToolSent?.messages?.[4]?.content ?? '').includes('Gemini tail')) throw Error('Expected trailing system tail merged into postUser');
+
+      // Switch to light mode with selective sections (uncheck world/reference/runtime, verify unchecked sections stay plaintext and tail reminder is added)
+      q('[data-action="input-escape-mode"][data-value="light"]').click();
+      await ui.settle();
+      sec('world').click();
+      await ui.settle();
+      sec('reference').click();
+      await ui.settle();
+      sec('runtime').click();
+      await ui.settle();
+      if (vars.input_escape?.sections?.world !== false || vars.input_escape?.sections?.reference !== false || vars.input_escape?.sections?.runtime !== false) throw Error('Section toggle did not persist');
+
+      await window.fetch('/api/backends/chat-completions/generate', {
+        method: 'POST',
         body: JSON.stringify({ messages: [{ role: 'system', content: 'Gemini head' }, { role: 'user', content: sampleBody }] }),
       });
-      const lightSent = window.sentPayloads[0];
+      const lightSent = window.sentPayloads[1];
       const lightText = String(lightSent?.messages?.[1]?.content ?? '');
       if (!lightText.includes('雾都钟楼') || lightText.includes('我走进雾都酒馆') || !lightText.includes('我¦走¦进¦雾¦都¦酒¦馆')) throw Error('Light selective escape mismatch');
       if (!lightText.includes('深度三百战斗协议') || !lightText.includes('状态: "平稳"')) throw Error('Unselected reference/runtime should stay plaintext');
@@ -212,7 +241,7 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
         method: 'POST',
         body: JSON.stringify({ messages: [{ role: 'system', content: 'Gemini head' }, { role: 'user', content: sampleBody }] }),
       });
-      const heavySent = window.sentPayloads[1];
+      const heavySent = window.sentPayloads[2];
       const heavyText = String(heavySent?.messages?.[1]?.content ?? '');
       if (!heavyText.includes('&#x96fe;&#x90fd;') || heavyText.includes('雾都钟楼')) throw Error('Heavy mode did not encode CJK to XML hex entities');
       if (!heavyText.includes('状态: "平稳"') || !heavyText.includes('hp: 100')) throw Error('Unselected runtime must stay plaintext in heavy mode');
@@ -235,7 +264,7 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
         body: JSON.stringify({ messages: [{ role: 'system', content: 'Gemini head' }, { role: 'user', content: sampleBody }] }),
       });
 
-      const sent = window.sentPayloads[2];
+      const sent = window.sentPayloads[3];
       if (sent?.reasoning_effort !== 'low') throw Error('Expected reasoning_effort=low, got ' + sent?.reasoning_effort);
       const parts = sent?.messages?.[1]?.content;
       if (!Array.isArray(parts)) throw Error('Expected multimodal array content');
@@ -264,7 +293,7 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
         method: 'POST',
         body: JSON.stringify({ messages: [{ role: 'user', content: sampleBody }] }),
       });
-      const claudeUntouched = typeof window.sentPayloads[3].messages[0].content === 'string' && window.sentPayloads[3].messages[0].content.includes('雾都钟楼');
+      const claudeUntouched = typeof window.sentPayloads[4].messages[0].content === 'string' && window.sentPayloads[4].messages[0].content.includes('雾都钟楼');
 
       // Switch back to Gemini for layout checks.
       await ui.selectModelAdapter('Gemini');
@@ -288,7 +317,7 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
       assert(!layout.overflow && layout.left >= 0 && layout.right <= layout.width + 1, `width ${width}: ${JSON.stringify(layout)}`);
     }
 
-    console.log('输入转义浏览器+真实Canvas测试通过：', JSON.stringify(result));
+    console.log(`${flavor.id} 输入防护浏览器+真实Canvas测试通过：`, JSON.stringify(result));
     await cdp('Browser.close');
   } catch (error) {
     console.error(error);
@@ -297,5 +326,16 @@ const variableMerge = require('../helpers/tavern-variables.cjs').mergeTavernVari
     clearTimeout(watchdog);
     ws?.close();
     browser.kill();
+  }
+}
+
+(async () => {
+  const { FLAVORS } = await import('../../src/flavor.js');
+  const only = process.argv.find(arg => arg.startsWith('--flavor='))?.slice('--flavor='.length);
+  for (const flavor of [FLAVORS.prime, FLAVORS.general]) {
+    if (!only || only === flavor.id) {
+      await runFlavor(flavor);
+      if (process.exitCode) break;
+    }
   }
 })();

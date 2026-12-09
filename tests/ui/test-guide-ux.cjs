@@ -47,7 +47,7 @@ const run = async (cdp, evaluate, flavor) => {
     assert(guideText.includes('「主 API」或「额外 API」') && guideText.includes('MVU') && !guideText.includes('无变量') && guideText.includes('命定·黄昏 Prime'), 'prime guide content');
   }
   results.push(`${flavor.id} 指南按版本显示变量模式与专属说明`);
-  for (const text of ['新手 3 步快速开始', '3/3 条消息', '提示词查看器', '131072', '200 PROHIBITED_CONTENT', '400 拒绝当前输入', '524 / 499 / Socket hang up', '502 / 499', 'Requests ending with a model turn', '「假流式」前缀', '「抗截断」前缀', '回复摘要和后台总结', '正文字数为什么不是越多越好', '全局设定和专项条目', '讨论模式怎么用', '编辑模式与预设条目', '配置管理与换版迁移', '常见报错码速查', '401 / 403', '404', '429', '503']) {
+  for (const text of ['新手 3 步快速开始', '3/3 条消息', '提示词查看器', '131072', '200 PROHIBITED_CONTENT', '400 拒绝当前输入', 'Gemini 输入防护', '伪造调用', '524 / 499 / Socket hang up', '502 / 499', 'Requests ending with a model turn', '「假流式」前缀', '「抗截断」前缀', '回复摘要和后台总结', '正文字数为什么不是越多越好', '全局设定和专项条目', '讨论模式怎么用', '编辑模式与预设条目', '配置管理与换版迁移', '常见报错码速查', '401 / 403', '404', '429', '503']) {
     assert(guideText.includes(text), 'guide text missing: ' + text);
   }
   assert(!/\bpg\b/iu.test(guideText), 'guide must not name a specific channel');

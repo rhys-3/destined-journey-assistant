@@ -154,8 +154,8 @@ export function createGuide(ctx) {
         id: 'input-block',
         title: '还没开始写就被拒，或报 400 拒绝当前输入',
         cause: '输入外审拦截了这次发送的内容。',
-        fix: '临时开启「Gemini 输入转义」，按轻度 → 重度 → 图片逐级尝试。转义可能略微影响理解或多耗输入，这一轮通过后即可关闭。',
-        actions: jumpButton('前往输入转义', 'inputEscape', true),
+        fix: '开启「Gemini 输入防护」，支持函数调用的渠道优先试「伪造调用」（保留原文、几乎不增消耗）；若报 400 或渠道不支持函数调用，再按轻度 → 重度 → 图片逐级尝试。',
+        actions: jumpButton('前往输入防护', 'inputEscape', true),
       },
       {
         id: 'timeout',
@@ -220,7 +220,7 @@ export function createGuide(ctx) {
   function renderCodes() {
     const rows = [
       ['200 PROHIBITED_CONTENT', '输出外审截断', 'Gemini 尾部改用工具输出，保持低推理强度'],
-      ['400 拒绝输入', '输入外审拦截', '临时开启 Gemini 输入转义'],
+      ['400 拒绝输入', '输入外审拦截', '开启 Gemini 输入防护（优先试伪造调用，不行再切轻度／重度／图片转义）'],
       ['400 预填充不支持', '接口不支持以预填充结尾', '切回非预填充或工具输出'],
       ['400 Budget 0', '推理预算被误设为 0（该模型仅支持思考模式）', '检查酒馆推理强度，并清空连接配置附加参数中的 thinking_budget: 0'],
       ['131072 / 回复变短', '疑似被标记或路由到小模型', '开启输入噪声'],

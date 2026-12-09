@@ -1,6 +1,7 @@
-import { INPUT_ESCAPE_MODES, INPUT_ESCAPE_LABELS, INPUT_ESCAPE_SECTIONS } from './input-escape.js';
+import { INPUT_ESCAPE_MODES, INPUT_ESCAPE_LABELS, INPUT_ESCAPE_SECTIONS, FAKE_TOOL_ESCAPE_MODE } from './input-escape.js';
 
 const MODE_DESCRIPTIONS = Object.freeze({
+  [FAKE_TOOL_ESCAPE_MODE]: '将所选板块原文封装进一轮模拟档案读取工具调用发送，保留 100% 原始中文与玩家附图、几乎不增输入 token；需渠道支持函数调用，搭配「非预填充」或「工具一次／两次调用」尾部，并建议保持上方「低推理强度」开启。若报 400 或与反代「抗截断」冲突，可切回右侧三档转义。',
   light: '在所选板块的相邻汉字间插入可见断竖线（¦）打散词组，并附去符输出提醒，避免与人名、地名间隔号（·）混淆，保留 XML 标签、英文变量与数字；额外 token 较少。',
   heavy: '将所选板块内的汉字转为 XML 十六进制码点（&#xXXXX;），不留中文明文并保留 XML 标签、英文变量与数字；无需看图接口，但会明显增加输入 token。',
   image: '将所选叙事板块渲染为高清分页图片发送，未勾选板块保持明文（若勾选深度 0～2 则自动改用断竖线以防看错数值）；需所选接口支持看图。',
@@ -56,6 +57,7 @@ export function createInputEscapeControls(ctx) {
 
   function renderInputEscapeControls() {
     const value = ctx.readInputEscapeControl();
+    const isFakeTool = value.mode === FAKE_TOOL_ESCAPE_MODE;
     const disabled = !value.supported || ctx.state.workspaceBusy ? 'disabled' : '';
     const capDisabled = !value.supported || ctx.state.workspaceBusy || value.mode !== 'image' ? 'disabled' : '';
     const modeHelp = MODE_DESCRIPTIONS[value.mode] ?? '';
@@ -66,30 +68,47 @@ export function createInputEscapeControls(ctx) {
         ? `已开启 · ${INPUT_ESCAPE_LABELS[value.mode] ?? value.mode} · ${selectedCount}/${INPUT_ESCAPE_SECTIONS.length} 板块`
         : '已关闭 · 遇到 PROHIBITED_CONTENT 或拒绝输入时临时开启';
     const foldOpen = ctx.state.disclosures.has('input-escape');
+    const foldTitle = 'Gemini 输入防护（伪造调用／输入转义）';
+    const cardTitle = 'Gemini 输入防护';
+    const cardIntro = '仅在 Gemini 适配时生效，平时不用开；遇到 <code>PROHIBITED_CONTENT</code> 报错、还没开始写就被拒绝或固定道歉这类输入拦截时开启。支持函数调用的渠道优先试「伪造调用」（保留原始明文、几乎不增输入消耗，无需再做字符转义）；若渠道不支持函数调用、报 400 或与反代「抗截断」冲突，再按轻度 → 重度 → 图片逐级尝试。剧情与讨论模式均生效，不改动本地聊天记录（后台总结可在「总结 → 提示词」中单独开启轻度／重度转义）。';
+    const scopeLabel = isFakeTool ? '封装范围' : '转义范围';
+    const scopeHint = isFakeTool
+      ? '默认全选以减少漏拦；若明确只有某几个板块触发拦截，可取消其余勾选留在普通消息中'
+      : '默认全选以减少漏转义；若明确只有某几个板块触发外审，可取消其余勾选保留明文';
+    const reasoningEnabled = ctx.readGeminiReasoningControl?.().enabled !== false;
+    const currentTail = ctx.getGeminiTail?.();
+    const fakeToolTips = [];
+    if (isFakeTool && value.supported && !reasoningEnabled) {
+      fakeToolTips.push('<p class="soft-tip" data-fake-tool-tip="low-reasoning">提示：当前已关闭「低推理强度」，部分 Gemini 模型（如 4n）使用伪造调用时原生思考可能明显变长，建议保持上方「低推理强度」开启。</p>');
+    }
+    if (isFakeTool && value.supported && currentTail === 'prefill') {
+      fakeToolTips.push('<p class="soft-tip" data-fake-tool-tip="prefill">提示：多数反代与新模型不支持「预填充」结尾，使用「伪造调用」时建议搭配「非预填充」或「工具一次／两次调用」尾部。</p>');
+    }
     return `<details class="settings-fold input-escape-fold" data-input-escape-controls data-disclosure="input-escape" data-anchor="input-escape" ${foldOpen ? 'open' : ''}>
-      <summary><span><strong>Gemini 输入转义（防输入外审）</strong><small data-input-escape-summary>${ctx.escapeHtml(status)}</small></span><span class="fold-chevron" aria-hidden="true">⌄</span></summary>
-      <div class="fold-body"><article class="card input-escape-controls" aria-label="Gemini 输入转义">
+      <summary><span><strong>${foldTitle}</strong><small data-input-escape-summary>${ctx.escapeHtml(status)}</small></span><span class="fold-chevron" aria-hidden="true">⌄</span></summary>
+      <div class="fold-body"><article class="card input-escape-controls" aria-label="${cardTitle}">
       <div class="card-title">
         <div>
-          <h4>Gemini 输入转义</h4>
-          <p>仅在 Gemini 适配时生效，平时不用开；遇到 <code>PROHIBITED_CONTENT</code> 报错、还没开始写就被拒绝或固定道歉这类输入外审拦截时再临时开启，建议按轻度 → 重度 → 图片逐级尝试。剧情与讨论模式均生效，不改动本地聊天记录（后台总结可在「总结 → 提示词」中单独开启轻度／重度转义）。转义可能略微影响模型对细节的把握或增加输入消耗，通过外审后建议关闭。</p>
+          <h4>${cardTitle}</h4>
+          <p>${cardIntro}</p>
         </div>
         <label class="switch" title="${value.enabled ? '关闭' : '开启'}">
-          <input type="checkbox" role="switch" aria-label="Gemini 输入转义" data-action="input-escape-enabled" ${value.enabled ? 'checked' : ''} ${disabled}>
+          <input type="checkbox" role="switch" aria-label="${cardTitle}" data-action="input-escape-enabled" ${value.enabled ? 'checked' : ''} ${disabled}>
           <span></span>
         </label>
       </div>
       ${value.supported ? '' : '<p class="warning">仅在 Gemini 适配时生效；请先切换到 Gemini 适配。</p>'}
       <div class="input-escape-mode-controls">
-        <div class="segmented" aria-label="转义强度">
+        <div class="segmented" aria-label="防护方式">
           ${INPUT_ESCAPE_MODES.map(mode => `<button type="button" data-action="input-escape-mode" data-value="${mode}" class="${value.mode === mode ? 'selected' : ''}" aria-pressed="${value.mode === mode}" ${disabled}>${INPUT_ESCAPE_LABELS[mode]}</button>`).join('')}
         </div>
         <span class="input-escape-mode-help">${ctx.escapeHtml(modeHelp)}</span>
       </div>
-      <div class="input-escape-sections" role="group" aria-label="转义范围">
+      ${fakeToolTips.join('')}
+      <div class="input-escape-sections" role="group" aria-label="${scopeLabel}">
         <div class="input-escape-sections-head">
-          <span>转义范围</span>
-          <small>默认全选以减少漏转义；若明确只有某几个板块触发外审，可取消其余勾选保留明文</small>
+          <span>${scopeLabel}</span>
+          <small>${scopeHint}</small>
         </div>
         <div class="input-escape-section-grid">
           ${INPUT_ESCAPE_SECTIONS.map(key => {
@@ -97,7 +116,7 @@ export function createInputEscapeControls(ctx) {
             const checked = value.sections?.[key] === true;
             const lastSelected = checked && selectedCount <= 1;
             const boxDisabled = disabled || lastSelected ? 'disabled' : '';
-            const title = lastSelected ? '至少保留一个转义板块；无需转义请关闭上方开关' : meta.hint;
+            const title = lastSelected ? '至少保留一个板块；无需防护请关闭上方开关' : meta.hint;
             return `<label class="input-escape-section-item" title="${ctx.escapeHtml(title)}">
               <input type="checkbox" data-action="input-escape-section" data-section="${key}" aria-label="${ctx.escapeHtml(meta.label)}" ${checked ? 'checked' : ''} ${boxDisabled}>
               <span><strong>${ctx.escapeHtml(meta.label)}</strong><small>${ctx.escapeHtml(meta.hint)}</small></span>

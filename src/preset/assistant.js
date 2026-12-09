@@ -719,13 +719,13 @@ export async function startPresetAssistant() {
 
   function reportInputEscape(stats) {
     if (!stats) return;
-    console.info(`[${SCRIPT_NAME}] Gemini 输入转义`, stats);
+    console.info(`[${SCRIPT_NAME}] Gemini 输入防护`, stats);
   }
 
   function reportInputEscapeError(error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error(`[${SCRIPT_NAME}] Gemini 输入转义失败`, error);
-    toastr.error(message, 'Gemini 输入转义', { timeOut: 15000, preventDuplicates: true });
+    console.error(`[${SCRIPT_NAME}] Gemini 输入防护失败`, error);
+    toastr.error(message, 'Gemini 输入防护', { timeOut: 15000, preventDuplicates: true });
   }
 
   globalThis[FLAVOR.singletonKey] = { destroy: cleanup, open: openPanel };
