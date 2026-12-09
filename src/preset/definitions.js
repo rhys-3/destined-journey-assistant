@@ -111,7 +111,7 @@ export const USER_ADDITIONAL_TRIM = '{{trim}}';
 export const USER_ADDITIONAL_DEFAULT = [
   '- 避免将<user>的言行描述成过于自信，不自量力的爽文/俗套小说主角',
   '- 避免将<user>言行描述为支配与命令等不平等权力关系内容',
-  '- 避免油腻/性骚扰, 强迫女性, 苦大仇深/阴郁, 刻板说教',
+  '- 除非人设明确写明，避免将<user>的言行写得油腻轻浮、刻板说教或故作深沉',
 ].join('\n');
 
 export const IDS = Object.freeze({
