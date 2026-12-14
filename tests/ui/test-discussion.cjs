@@ -12,6 +12,10 @@ const bundle = esbuild.buildSync({
   bundle: true, format: 'iife', platform: 'browser', target: 'es2022', write: false,
 }).outputFiles[0].text;
 const mock = String.raw`
+// Mirror the host's menu selectors so a disabled row competes with the native hover rule.
+const menuStyles = document.createElement('style');
+menuStyles.textContent = '#extensionsMenu>.extension_container>div { opacity: .5; cursor: pointer } #extensionsMenu>.extension_container>div:hover { opacity: 1 }';
+document.head.append(menuStyles);
 window.errors=[];window.addEventListener('error',event=>errors.push(event.message));window.addEventListener('unhandledrejection',event=>errors.push(String(event.reason)));
 window.currentChat='a';window.chatVars={a:{},b:{}};window.messagesByChat={a:[],b:[]};
 window.loadedPreset='discussion-test';window.characterId=1;window.getLoadedPresetName=()=>loadedPreset;window.getLastMessageId=()=>{const list=messagesByChat[currentChat];return list.length?list.at(-1).message_id:-1};
@@ -50,7 +54,25 @@ try {
   assert(await evaluate('window.testReady'), 'discussion test page did not start: ' + JSON.stringify(await evaluate('window.errors')));
   const results = [];
   const check = async (name, expression) => { assert(await evaluate(expression), name); results.push(name); };
-  const click = async selector => { const point = await evaluate(`(()=>{const e=${selector};if(!e)throw Error('Missing button');const r=e.getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2,enabled:!e.disabled&&e.ariaDisabled!=="true",visible:r.width>0&&r.height>0,title:e.title};})()`); assert(point.enabled && point.visible, 'unreachable ' + selector + ': ' + JSON.stringify(point)); await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 }); await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 }); await new Promise(resolve => setTimeout(resolve, 100)); };
+  const buttonPoint = async selector => {
+    const point = await evaluate(`(()=>{
+      const e = ${selector}, r = e.getBoundingClientRect();
+      return { x: r.left+r.width/2, y: r.top+r.height/2, enabled: !e.disabled && e.ariaDisabled !== 'true',
+        visible: r.width > 0 && r.height > 0, title: e.title };
+    })()`);
+    assert(point.visible, 'hidden ' + selector + ': ' + JSON.stringify(point));
+    return point;
+  };
+  const clickAt = async ({ x, y }) => {
+    await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+    await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+    await new Promise(resolve => setTimeout(resolve, 100));
+  };
+  const click = async selector => {
+    const point = await buttonPoint(selector);
+    assert(point.enabled, 'disabled ' + selector + ': ' + point.title);
+    await clickAt(point);
+  };
   const menuButton = 'document.querySelector("#extensionsMenu .destined-discussion-button")';
   const menuDisabled = `(${menuButton}.getAttribute("aria-disabled")==="true")`;
   const panelButton = 'shadow.querySelector(".panel-title-row .destined-discussion-button")';
@@ -84,8 +106,18 @@ try {
   await check('已标记楼层在原聊天获得讨论徽标', 'document.querySelectorAll("#chat .destined-discussion-badge").length===2');
   await evaluate('(async()=>{messagesByChat.a.push({message_id:2,is_user:false,mes:"生成中",extra:{},swipe_id:0,swipe_info:[{send_date:"2026-09-13T00:03:00.000Z",gen_started:"2026-09-13T00:03:01.000Z",gen_finished:"2026-09-13T00:03:02.000Z",extra:{}}]});await emit("GENERATION_STARTED","normal",{},false);discussion.refresh()})()');
   await check('生成期间入口禁用', `${menuDisabled}&&${panelButton}.disabled`);
-  await evaluate(`orderedItem.click();orderedItem.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`);
-  await check('禁用时点击和按键均不触发菜单操作', `extensionsMenuDismissed===1&&${orderPreserved}`);
+  await evaluate('extensionsMenu.style.display="block";window.toastsBeforeDisabledClick=toasts.length');
+  const { x, y } = await buttonPoint(menuButton);
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await check('禁用时悬停仍显示灰显和不可用光标', `orderedItem.matches(':hover') &&
+    getComputedStyle(orderedItem).opacity === '0.35' && getComputedStyle(orderedItem).cursor === 'not-allowed'`);
+  await clickAt({ x, y });
+  await evaluate(`for (const key of ['Enter', ' ']) {
+    for (const type of ['keydown', 'keyup']) orderedItem.dispatchEvent(new KeyboardEvent(type, { key, bubbles: true }));
+  }`);
+  await check('禁用时点击和按键不收起菜单、不尝试切换且保留排序', `extensionsMenuDismissed === 1 &&
+    getComputedStyle(extensionsMenu).display !== 'none' && toasts.length === toastsBeforeDisabledClick &&
+    chatVars.a.destined_discussion_mode === true && ${orderPreserved}`);
   await evaluate('(async()=>{await emit("GENERATION_ENDED",2);discussion.refresh()})()');
   await check('生成结束后入口恢复', `!${menuDisabled}&&!${panelButton}.disabled`);
   await evaluate('(async()=>{setDiscussionEntry("ecc2c6ea-0d97-4640-8aa4-2ff1544e688f","C {{#if {{getvar::本轮场外讨论}}}}<|命定_场外讨论|>{{/if}}");await emit("GENERATION_STARTED","normal",{},false);setDiscussionEntry("ecc2c6ea-0d97-4640-8aa4-2ff1544e688f","D {{#if {{getvar::本轮场外讨论}}}}<|命定_场外讨论|>{{/if}}");currentChat="b";await emit("CHAT_CHANGED");})()');

@@ -67,7 +67,8 @@ export function createDiscussionUi({ doc, ctx, onToggle }) {
         .destined-discussion-button[aria-pressed="true"] .extensionsMenuExtensionButton {
           color: var(--SmartThemeQuoteColor);
         }
-        #extensionsMenu .destined-discussion-button.disabled {
+        #extensionsMenu .destined-discussion-button.disabled,
+        #extensionsMenu .destined-discussion-button.disabled:hover {
           cursor: not-allowed;
           opacity: .35;
         }`;

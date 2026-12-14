@@ -72,6 +72,8 @@ jobs:
         if: needs.plan.outputs.ui == 'true' && runner.os == 'Linux'
       - run: node tests/ui/test-assistant.cjs
         if: needs.plan.outputs.assistant == 'true' && runner.os == 'Linux'
+      - run: node tests/ui/test-discussion.cjs
+        if: needs.plan.outputs.assistant == 'true' && runner.os == 'Linux'
       - run: node tests/ui/test-themes.cjs
         if: needs.plan.outputs.themes == 'true' && runner.os == 'Linux'
       - run: node tests/ui/test-settings.cjs
