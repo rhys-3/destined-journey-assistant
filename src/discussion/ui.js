@@ -1,6 +1,5 @@
 const ACTIVE_STYLE = 'background:#65468b;color:#fff;border-color:#ac8cce;';
 const DISABLED_STYLE = 'opacity:.52;cursor:not-allowed;';
-const MENU_STYLE = 'display:flex;align-items:center;gap:6px;width:100%;border:0;background:transparent;color:inherit;font:inherit;text-align:left;';
 const PANEL_BUTTON_STYLE = 'display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;width:auto;min-width:32px;height:32px;padding:0 8px 0 6px;border:1px solid var(--line,transparent);border-radius:8px;background:transparent;color:var(--muted,currentColor);font-size:12px;line-height:1;white-space:nowrap;';
 
 function discussionIcon(doc) {
@@ -27,6 +26,7 @@ export function createDiscussionUi({ doc, ctx, onToggle }) {
   let disposed = false;
   let menuContainer = null;
   let menuItem = null;
+  let menuStyle = null;
   let status = null;
   let panelToggle = null;
 
@@ -53,25 +53,56 @@ export function createDiscussionUi({ doc, ctx, onToggle }) {
     if (visible) doc.querySelector('#extensionsMenuButton')?.click();
   };
   const toggleFromMenu = () => {
+    if (menuItem.getAttribute('aria-disabled') === 'true') return;
     dismissExtensionsMenu();
     onToggle?.();
   };
   const ensureMenu = () => {
+    if (menuItem?.isConnected) return;
     const menu = doc.querySelector('#extensionsMenu');
     if (!menu) return;
-    if (menuContainer?.isConnected && menuContainer.parentNode === menu) return;
-    menuContainer?.remove();
-    menuContainer = doc.createElement('div');
-    menuContainer.id = 'destined-discussion-menu';
-    menuContainer.className = 'extension_container';
-    menuItem = button(toggleLabel, toggleFromMenu, 'list-group-item flex-container flexGap5 destined-discussion-button');
-    menuItem.setAttribute('role', 'menuitem');
-    menuItem.append(discussionIcon(doc));
-    const label = doc.createElement('span');
-    label.textContent = '讨论';
-    menuItem.append(label);
+    if (!menuItem) {
+      menuStyle = doc.createElement('style');
+      menuStyle.textContent = `
+        .destined-discussion-button[aria-pressed="true"] .extensionsMenuExtensionButton {
+          color: var(--SmartThemeQuoteColor);
+        }
+        #extensionsMenu .destined-discussion-button.disabled {
+          cursor: not-allowed;
+          opacity: .35;
+        }`;
+      doc.head.append(menuStyle);
+      menuContainer = doc.createElement('div');
+      menuContainer.id = 'destined-discussion-menu';
+      menuContainer.className = 'extension_container';
+      menuItem = doc.createElement('div');
+      menuItem.className = 'list-group-item flex-container flexGap5 interactable destined-discussion-button';
+      menuItem.setAttribute('role', 'button');
+      menuItem.addEventListener('click', click(toggleFromMenu));
+      let spaceHeld = false;
+      menuItem.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
+        if (event.key === 'Enter') menuItem.click();
+        else spaceHeld = menuItem.getAttribute('aria-disabled') !== 'true';
+      });
+      menuItem.addEventListener('blur', () => { spaceHeld = false; });
+      menuItem.addEventListener('keyup', event => {
+        if (event.key !== ' ' || !spaceHeld) return;
+        spaceHeld = false;
+        menuItem.click();
+      });
+      const icon = doc.createElement('div');
+      icon.className = 'fa-fw fa-solid fa-comments extensionsMenuExtensionButton';
+      icon.setAttribute('aria-hidden', 'true');
+      const label = doc.createElement('span');
+      label.textContent = '讨论';
+      menuItem.append(icon, label);
+    }
     menuContainer.append(menuItem);
-    menu.append(menuContainer);
+    if (!menuContainer.isConnected) menu.append(menuContainer);
     const menuButton = doc.querySelector('#extensionsMenuButton');
     if (menuButton) menuButton.style.display = 'flex';
   };
@@ -104,11 +135,18 @@ export function createDiscussionUi({ doc, ctx, onToggle }) {
   const updateMenuItem = (element, { active, busy, available, unavailableReason }) => {
     if (!element) return;
     const disabled = busy || !available;
-    element.disabled = disabled;
-    element.setAttribute('aria-pressed', String(active));
-    element.setAttribute('aria-label', active ? '关闭讨论模式并返回剧情' : toggleLabel);
-    element.title = disabled ? unavailableTitle({ busy, unavailableReason }) : (active ? '关闭讨论模式并返回剧情' : toggleLabel);
-    element.style.cssText = MENU_STYLE + (active ? ACTIVE_STYLE : '') + (disabled ? DISABLED_STYLE : '');
+    const label = active ? '关闭讨论模式并返回剧情' : toggleLabel;
+    const title = disabled ? unavailableTitle({ busy, unavailableReason }) : label;
+    if (element.getAttribute('aria-disabled') !== String(disabled)) {
+      element.classList.toggle('disabled', disabled);
+      element.setAttribute('aria-disabled', String(disabled));
+      element.tabIndex = disabled ? -1 : 0;
+    }
+    if (element.getAttribute('aria-pressed') !== String(active)) {
+      element.setAttribute('aria-pressed', String(active));
+      element.setAttribute('aria-label', label);
+    }
+    if (element.title !== title) element.title = title;
   };
   const updatePanelToggle = ({ active, busy, available, unavailableReason }) => {
     if (!panelToggle) return;
@@ -134,8 +172,8 @@ export function createDiscussionUi({ doc, ctx, onToggle }) {
     dispose() {
       if (disposed) return;
       disposed = true;
-      menuContainer?.remove(); status?.remove(); panelToggle?.remove();
-      menuContainer = menuItem = status = panelToggle = null;
+      menuItem?.remove(); menuContainer?.remove(); menuStyle?.remove(); status?.remove(); panelToggle?.remove();
+      menuContainer = menuItem = menuStyle = status = panelToggle = null;
     },
   };
 }
